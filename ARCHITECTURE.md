@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 3: structured compressed logs, crash reports, and English, French and Spanish text.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 4: `catalog.db` and `journal.db`, including the `operation` and `file_change` tables, one writer per database, backups and corruption handling.
 
 ## Current state
 
@@ -10,9 +10,9 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it prints a translated foundation message and writes a log line. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
-| `crates/dataman-store` | OS data folder, versioned JSON files, and published JSON Schemas. SQLite and secrets encryption are not in this revision. |
+| `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
 | `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
 | `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. |
@@ -28,7 +28,7 @@ Every crate forbids `unsafe`. Every public item is documented.
 - Unix: the OS bytes, which may be invalid UTF-8.
 - Windows: WTF-8, which can represent unpaired UTF-16 surrogates.
 
-A path becomes text only for display. Control characters are escaped in that display string. JSON stores a Unicode path as a string. Any other path is `{ "bytes": "<base64>" }`, so none is lost.
+A path becomes text only for display. Control characters are escaped in that display string. JSON stores a Unicode path as a string. Any other path is `{ "bytes": "<base64>" }`, so none is lost. SQLite stores those same bytes in `BLOB` columns.
 
 ## Data folder
 
@@ -45,12 +45,14 @@ dataman/
   secrets.json
   schemes/<name>.json
   profiles/<command>/<name>.json
+  catalog.db
+  journal.db
   logs/
   tools/ffmpeg/
   backups/  tmp/
 ```
 
-`DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files are mode `0600`. On Linux a network filesystem (`nfs`, `cifs`, `smb3`, `fuse.sshfs` and similar) is refused. A Windows UNC path is refused. `catalog.db` and `journal.db` are created in PR 4.
+`DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files and database files are mode `0600`. On Linux a network filesystem (`nfs`, `cifs`, `smb3`, `fuse.sshfs` and similar) is refused. A Windows UNC path is refused.
 
 Until `dataman-platform` lands in PR 5, store uses `std::fs` directly. Exclusion by file identity, mapped Windows network drives, and macOS network mounts need the platform crate.
 
@@ -66,9 +68,34 @@ Every file has a `schema_version`. This build writes version 1. Published schema
 
 `secrets.json` is parsed as an envelope only. Master-password encryption is PR 16.
 
+## Databases
+
+SQLite is rusqlite 0.44 with the bundled library, currently 3.55.0. That avoids the WAL-reset bug in copies older than 3.51.3. Every table is `STRICT`. Codes map to the enums in `dataman-model`.
+
+`catalog.db` can always be rebuilt by scanning again. `journal.db` holds history and is what makes recovery and undo possible. A damaged catalog never puts user files at risk.
+
+| Setting | catalog.db | journal.db |
+|---|---|---|
+| Journal mode | WAL | WAL |
+| `synchronous` | NORMAL | FULL, plus `fullfsync` on macOS |
+| If damaged | Offer to rebuild | Stop file changes, keep the damaged file, restore the last backup. Read-only commands still work, with a warning |
+| Backup | None | Before each migration, after schema creation, and after each commit that changed files |
+
+One writer thread per database takes typed messages from a bounded queue. Catalog rows commit in batches of up to 20,000 or once a second. Readers use separate connections. Killing the writer mid-batch loses at most that uncommitted batch.
+
+The catalog schema is the one in the plan: `device`, `scan`, `scan_root`, `mime`, `content`, `similarity`, `archive`, `directory`, `entry`, `similar_pair`, `issue` and `watch_state`.
+
+The journal schema is also the one in the plan. Every run of a command is one row in `operation`. Every file or folder a plan touches is one row in `file_change`, linked to that plan and, once carried out, to the operation. Paths in the journal are complete and never refer to catalog row numbers. Short integer keys (`old_path_key`, `new_path_key`, `file_key`, `content.sha256_key`) keep lookups off whole paths and full hashes.
+
+An operation row is saved as running before work starts, then updated, then finished. At startup, a running row whose process is gone becomes interrupted. If the journal cannot save a changing command, that command must refuse to start; a read-only command continues with a warning. The later command crates enforce that rule.
+
+Journal backups live in `backups/journal-<time>.db`. The last five are kept. After a restore, file-changing writes stay blocked until the restored history is compared with the disk. That comparison needs the platform and plan engine, so it lands with those later pull requests. Until then the store reports `needs_disk_comparison`.
+
+History retention limits are in `config.json`. Cleanup of old rows waits for the idle engine.
+
 ## Core types
 
-`dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest. Later crates store those codes in SQLite.
+`dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest.
 
 `SecretString` holds a password or key. Debug and Display write `[redacted]`. The type does not implement `Serialize`. The bytes are wiped on drop.
 
@@ -94,7 +121,7 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Until 
 `dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
 
 - Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
-- Translated: readable CLI output, including the current foundation message. The TUI will use the same crate.
+- Translated: readable CLI output, including the current foundation message and the database warnings. The TUI will use the same crate.
 - Always English: command names, `--help`, `--version`, JSON, logs and MCP.
 - Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
 - A missing English file or an empty English catalog fails the `dataman-locale` build.
@@ -160,6 +187,8 @@ Every pull request runs:
 - `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
 
 The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.
+
+Linux CI builds are static musl. Bundled SQLite is compiled with the musl toolchain on those jobs.
 
 ## Releases
 

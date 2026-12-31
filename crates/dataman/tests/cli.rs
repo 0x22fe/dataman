@@ -72,6 +72,28 @@ fn unknown_flag_is_usage_error() {
 }
 
 #[test]
+fn startup_creates_catalog_and_journal() {
+    let home = isolated_data_home();
+    let mut command = dataman();
+    with_data_home(&mut command, &home);
+    let output = command.output().expect("failed to run dataman");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let data = home.join("dataman");
+    assert!(
+        data.join("catalog.db").is_file(),
+        "catalog.db was not created"
+    );
+    assert!(
+        data.join("journal.db").is_file(),
+        "journal.db was not created"
+    );
+}
+
+#[test]
 fn french_flag_translates_the_foundation_message() {
     let home = isolated_data_home();
     let mut command = dataman();

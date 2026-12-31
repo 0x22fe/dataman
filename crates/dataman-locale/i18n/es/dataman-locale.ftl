@@ -21,6 +21,10 @@ folder-count = { $count ->
 error-generic = Se produjo un error: { $message }
 error-data-folder = No se puede abrir la carpeta de datos de dataman: { $message }
 error-config = El archivo de configuración está dañado: { $message }
+error-catalog-damaged = El catálogo está dañado. Un nuevo análisis lo reconstruirá. Sus archivos no corren peligro.
+error-journal-damaged = La base de historial está dañada. Se conservó el archivo dañado. Los cambios de archivos se detienen hasta comparar el historial restaurado con el disco.
+error-journal-unreadable = No se puede abrir la base de historial: { $message }
+store-ready = Las bases del catálogo y del historial están abiertas.
 
 logs-path = Los registros se guardan en { $path }
 logs-export-preview = Revise esta exportación anonimizada antes de guardarla.
