@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -33,7 +33,7 @@ fn with_data_home(command: &mut Command, home: &PathBuf) {
 /// Linux uses `$XDG_DATA_HOME/dataman`. macOS uses
 /// `$HOME/Library/Application Support/dataman`. Windows uses
 /// `%LOCALAPPDATA%\dataman`.
-fn expected_data_dir(home: &PathBuf) -> PathBuf {
+fn expected_data_dir(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         home.join("Library")
