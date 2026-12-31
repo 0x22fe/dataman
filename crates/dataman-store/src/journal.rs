@@ -492,15 +492,17 @@ impl JournalDb {
     ///
     /// Returns [`StoreError::OperationNotRecorded`] or a database error.
     pub fn start_operation(&self, start: OperationStart) -> Result<i64, StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::Start {
-                start,
-                process: current_process(),
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::Start {
+                    start,
+                    process: current_process(),
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Update a running operation. Callers should do this at most every 5 seconds.
@@ -509,15 +511,17 @@ impl JournalDb {
     ///
     /// Returns [`StoreError`] when the update cannot be saved.
     pub fn update_operation(&self, id: i64, progress: OperationProgress) -> Result<(), StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::Update {
-                id,
-                progress,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::Update {
+                    id,
+                    progress,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Finish an operation. Backs up the journal when files were changed.
@@ -526,15 +530,17 @@ impl JournalDb {
     ///
     /// Returns [`StoreError`] when the row cannot be saved.
     pub fn finish_operation(&self, id: i64, finish: OperationFinish) -> Result<(), StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::Finish {
-                id,
-                finish,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::Finish {
+                    id,
+                    finish,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Insert a plan row.
@@ -544,14 +550,16 @@ impl JournalDb {
     /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
     pub fn insert_plan(&self, plan: PlanInsert) -> Result<(), StoreError> {
         self.require_changes()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::InsertPlan {
-                plan,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::InsertPlan {
+                    plan,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Insert one file change linked to a plan and optionally an operation.
@@ -561,14 +569,16 @@ impl JournalDb {
     /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
     pub fn insert_file_change(&self, change: FileChangeInsert) -> Result<i64, StoreError> {
         self.require_changes()?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::InsertFileChange {
-                change,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::InsertFileChange {
+                    change,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Back up the journal now.
@@ -577,11 +587,13 @@ impl JournalDb {
     ///
     /// Returns [`StoreError`] when the backup cannot be written.
     pub fn backup(&self) -> Result<PathBuf, StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::Backup { reply: reply_tx })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::Backup { reply: reply_tx })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Save unfinished wizard answers for `command`.
@@ -595,16 +607,18 @@ impl JournalDb {
         step: i64,
         answers_json: String,
     ) -> Result<(), StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::SaveWizard {
-                command,
-                step,
-                answers_json,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::SaveWizard {
+                    command,
+                    step,
+                    answers_json,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Drop saved wizard answers for `command`.
@@ -613,14 +627,16 @@ impl JournalDb {
     ///
     /// Returns [`StoreError`] when the row cannot be deleted.
     pub fn clear_wizard(&self, command: i64) -> Result<(), StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::ClearWizard {
-                command,
-                reply: reply_tx,
-            })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::ClearWizard {
+                    command,
+                    reply: reply_tx,
+                })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Update a plan's state.
@@ -770,11 +786,13 @@ impl JournalDb {
         &self,
         build: impl FnOnce(mpsc::Sender<Result<T, StoreError>>) -> JournalMsg,
     ) -> Result<T, StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(build(reply_tx))
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(build(reply_tx))
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Mark running operations whose process is gone as interrupted.
@@ -783,11 +801,13 @@ impl JournalDb {
     ///
     /// Returns [`StoreError`] when the update fails.
     pub fn recover_interrupted(&self) -> Result<u64, StoreError> {
-        let (reply_tx, reply_rx) = mpsc::channel();
-        self.writer
-            .send(JournalMsg::Recover { reply: reply_tx })
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        with_journal_write(|| {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            self.writer
+                .send(JournalMsg::Recover { reply: reply_tx })
+                .map_err(|_| StoreError::WriterStopped)?;
+            reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+        })
     }
 
     /// Open a separate reader connection.
@@ -1352,6 +1372,13 @@ fn prune_backups(backups_dir: &Path) -> Result<(), StoreError> {
         })?;
     }
     Ok(())
+}
+
+fn with_journal_write<T>(write: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    crate::test_crash::before_journal_write();
+    let result = write();
+    crate::test_crash::after_journal_write();
+    result
 }
 
 fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<JournalMsg>) {

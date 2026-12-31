@@ -499,6 +499,27 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
 }
 
 #[test]
+fn dropped_watch_events_still_caught_by_recheck() {
+    let data = temp_dir("drop-watch-data");
+    let tree = temp_dir("drop-watch-tree");
+    let store = open_store(&data);
+    let (id, digest, from, to) = make_rename_plan(&store, &tree);
+    fs::write(&from, b"changed-after-approve").unwrap();
+    let control = CommitControl::new();
+    control.drop_watch_events();
+    let report = commit_plan(
+        &store,
+        Arc::new(RealFs::new()),
+        request_commit(&id, &digest),
+        &control,
+    )
+    .unwrap();
+    assert!(from.exists());
+    assert!(!to.exists());
+    assert!(report.files_skipped >= 1);
+}
+
+#[test]
 fn dropped_events_still_caught_by_recheck() {
     let data = temp_dir("drop-data");
     let tree = temp_dir("drop-tree");

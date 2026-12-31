@@ -38,6 +38,7 @@ pub enum CrashWhen {
 pub struct CommitControl {
     pause: Arc<AtomicBool>,
     crash: Arc<std::sync::Mutex<Option<(i64, CrashWhen)>>>,
+    drop_watch_events: Arc<AtomicBool>,
 }
 
 impl CommitControl {
@@ -59,8 +60,17 @@ impl CommitControl {
         }
     }
 
+    /// Drop folder-watch events. Tests use this for lost events.
+    pub fn drop_watch_events(&self) {
+        self.drop_watch_events.store(true, Ordering::SeqCst);
+    }
+
     fn paused(&self) -> bool {
         self.pause.load(Ordering::SeqCst)
+    }
+
+    fn drops_watch_events(&self) -> bool {
+        self.drop_watch_events.load(Ordering::SeqCst)
     }
 
     fn hit(&self, sequence: i64, when: CrashWhen) -> bool {
@@ -184,6 +194,11 @@ pub fn commit_plan(
     } else {
         None
     };
+    if let Some(watcher) = watcher.as_ref()
+        && control.drops_watch_events()
+    {
+        watcher.set_drop_events(true);
+    }
     let mut watch_limited = !watch_enabled || watcher.as_ref().is_some_and(FolderWatch::limited);
     let mut not_in_plan = Vec::new();
 
@@ -474,6 +489,13 @@ fn commit_one(
     }
 }
 
+fn file_change<T, E>(change: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    dataman_store::before_file_change();
+    let result = change();
+    dataman_store::after_file_change();
+    result
+}
+
 fn apply_change(
     fs: &dyn FileSystem,
     change: &PlanFileChange,
@@ -489,7 +511,7 @@ fn apply_change(
                 message: "create folder needs a path".to_string(),
             })?;
             if fs.metadata(&path).is_err() {
-                fs.create_dir(&path)?;
+                file_change(|| fs.create_dir(&path))?;
             }
             done_from_path(fs, change.id, Some(&path), None, UndoState::CanUndo)
         }
@@ -509,7 +531,7 @@ fn apply_change(
                     message: format!("{} already exists", to.display()),
                 });
             }
-            fs.hard_link(&from, &to)?;
+            file_change(|| fs.hard_link(&from, &to))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
         }
         ChangeKind::Rename => {
@@ -527,9 +549,9 @@ fn apply_change(
             if let Some(parent) = to.parent()
                 && fs.metadata(parent).is_err()
             {
-                fs.create_dir(parent)?;
+                file_change(|| fs.create_dir(parent))?;
             }
-            fs.rename_noreplace(&from, &to)?;
+            file_change(|| fs.rename_noreplace(&from, &to))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
         }
         ChangeKind::RemoveOldName => {
@@ -555,7 +577,7 @@ fn apply_change(
                     error_message: Some("new name is not the same file".to_string()),
                 });
             }
-            fs.remove_file(&from)?;
+            file_change(|| fs.remove_file(&from))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
         }
         ChangeKind::CopyToVolume => {
@@ -567,32 +589,32 @@ fn apply_change(
             })?;
             let temp = temp_copy_path(&to);
             if fs.metadata(&temp).is_ok() {
-                let _ = fs.remove_file(&temp);
+                let _ = file_change(|| fs.remove_file(&temp));
             }
-            fs.copy_noreplace(&from, &temp)?;
+            file_change(|| fs.copy_noreplace(&from, &temp))?;
             let source_hash = hash_file(fs, &from)?;
             let copy_hash = hash_file(fs, &temp)?;
             if source_hash != copy_hash {
-                let _ = fs.remove_file(&temp);
+                let _ = file_change(|| fs.remove_file(&temp));
                 return Err(EngineError::Safety {
                     message: "copy hash did not match".to_string(),
                 });
             }
             if fs.metadata(&to).is_ok() {
-                let _ = fs.remove_file(&temp);
+                let _ = file_change(|| fs.remove_file(&temp));
                 return Err(EngineError::Safety {
                     message: format!("{} already exists", to.display()),
                 });
             }
-            fs.rename_noreplace(&temp, &to)?;
-            fs.remove_file(&from)?;
+            file_change(|| fs.rename_noreplace(&temp, &to))?;
+            file_change(|| fs.remove_file(&from))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
         }
         ChangeKind::MoveToTrash => {
             let from = old_path.ok_or_else(|| EngineError::Safety {
                 message: "trash needs a path".to_string(),
             })?;
-            let receipt = fs.trash(&from)?;
+            let receipt = file_change(|| fs.trash(&from))?;
             let trash = receipt
                 .trash_path
                 .as_ref()
@@ -615,7 +637,7 @@ fn apply_change(
             let from = old_path.ok_or_else(|| EngineError::Safety {
                 message: "delete needs a path".to_string(),
             })?;
-            fs.remove_file(&from)?;
+            file_change(|| fs.remove_file(&from))?;
             Ok(FileChangeDone {
                 id: change.id,
                 state: ChangeState::Done,
@@ -641,7 +663,7 @@ fn apply_change(
                     message: format!("{} already exists", to.display()),
                 });
             }
-            fs.copy_noreplace(&from, &to)?;
+            file_change(|| fs.copy_noreplace(&from, &to))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
         }
         ChangeKind::RemoveEmptyFolder => {
@@ -654,7 +676,7 @@ fn apply_change(
                     message: format!("{} is not empty", path.display()),
                 });
             }
-            fs.remove_dir(&path)?;
+            file_change(|| fs.remove_dir(&path))?;
             Ok(FileChangeDone {
                 id: change.id,
                 state: ChangeState::Done,
@@ -815,7 +837,7 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
             if let Some(to) = &new_path {
                 let temp = temp_copy_path(to);
                 if fs.metadata(&temp).is_ok() {
-                    let _ = fs.remove_file(&temp);
+                    let _ = file_change(|| fs.remove_file(&temp));
                 }
             }
             match (&old_meta, &new_meta) {
@@ -825,7 +847,7 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
                         let copy = hash_file(fs, to)?;
                         if source == copy {
                             if kind == ChangeKind::CopyToVolume {
-                                fs.remove_file(from)?;
+                                file_change(|| fs.remove_file(from))?;
                             }
                             return Ok(Recover::Done(done_from_path(
                                 fs,

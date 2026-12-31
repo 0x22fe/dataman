@@ -24,6 +24,7 @@ mod process;
 mod schema;
 mod sqlite;
 mod store;
+mod test_crash;
 
 pub use catalog::{
     CATALOG_BATCH_INTERVAL, CATALOG_BATCH_ROWS, CatalogDb, CatalogOptions, CatalogReader,
@@ -52,6 +53,9 @@ pub use process::{ProcessIdentity, current_process, process_is_alive};
 pub use schema::{PublishedSchema, published_schema, write_published_schemas};
 pub use sqlite::{MIN_SQLITE_VERSION, sqlite_version_ok};
 pub use store::{CatalogHealth, Store};
+pub use test_crash::{
+    after_file_change, after_journal_write, before_file_change, before_journal_write,
+};
 
 pub use dataman_model;
 pub use dataman_platform;

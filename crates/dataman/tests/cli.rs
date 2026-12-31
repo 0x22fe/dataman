@@ -2,9 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Path to the `dataman` binary built for this test crate.
@@ -417,6 +418,281 @@ fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
     );
     assert!(!from.exists());
     assert_eq!(fs::read(&to).unwrap(), b"cli-plan");
+}
+
+#[test]
+fn killed_commit_resumes_to_the_uninterrupted_tree() {
+    let expected = uninterrupted_kind_tree();
+    let mut saw_kill = false;
+    for step in 1..2_000 {
+        let (home, id, digest, tree) = prepare_kind_plan();
+        let mut commit = dataman();
+        with_data_home(&mut commit, &home);
+        let output = commit
+            .env("DATAMAN_TEST_CRASH", step.to_string())
+            .args([
+                "plan",
+                "commit",
+                &id,
+                "--approve-digest",
+                &digest,
+                "--no-watch",
+            ])
+            .output()
+            .expect("plan commit crash run");
+        if output.status.success() {
+            assert!(saw_kill, "crash hooks never aborted the dataman process");
+            assert_eq!(
+                snapshot_tree(&tree),
+                expected,
+                "uninterrupted crash index {step}"
+            );
+            break;
+        }
+        assert!(
+            process_was_killed(&output.status),
+            "step {step} failed without a kill: status {:?} stderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        saw_kill = true;
+        resume_killed_plan(&home, &id, &digest);
+        assert_eq!(
+            snapshot_tree(&tree),
+            expected,
+            "resume after kill at crash step {step} differed from an uninterrupted run"
+        );
+        if step == 1_999 {
+            panic!("commit never finished without a crash step");
+        }
+    }
+}
+
+fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
+    let (home, id, digest, tree) = prepare_kind_plan();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("uninterrupted plan commit");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    snapshot_tree(&tree)
+}
+
+fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
+    let home = isolated_data_home();
+    let mut list = dataman();
+    with_data_home(&mut list, &home);
+    let _ = list.args(["plan", "list"]).output().expect("plan list");
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+
+    let rename_from = tree.join("rename-old.txt");
+    let rename_to = tree.join("rename-new.txt");
+    fs::write(&rename_from, b"rename-me").unwrap();
+
+    let link_from = tree.join("link-orig.txt");
+    let link_to = tree.join("link-new.txt");
+    fs::write(&link_from, b"link-me").unwrap();
+
+    let copy_from = tree.join("copy-src.txt");
+    let copy_to = tree.join("copy-dst.txt");
+    fs::write(&copy_from, b"copy-me").unwrap();
+
+    let trash_me = tree.join("trash-me.txt");
+    fs::write(&trash_me, b"trash-me").unwrap();
+
+    let keeper = tree.join("keeper.txt");
+    let extra = tree.join("extra.txt");
+    fs::write(&keeper, b"same").unwrap();
+    fs::write(&extra, b"same").unwrap();
+
+    let created = tree.join("created");
+
+    let empty = tree.join("empty");
+    fs::create_dir(&empty).unwrap();
+
+    let patch_from = tree.join("patch-src.txt");
+    let patch_to = tree.join("patch-src.txt.patch");
+    fs::write(&patch_from, b"patch-src").unwrap();
+
+    let old_name = tree.join("old-name.txt");
+    let new_name = tree.join("new-name.txt");
+    fs::write(&old_name, b"same-file").unwrap();
+    fs::hard_link(&old_name, &new_name).unwrap();
+
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                draft(dataman_model::ChangeKind::CreateFolder, None, Some(created)),
+                draft(
+                    dataman_model::ChangeKind::Rename,
+                    Some(rename_from),
+                    Some(rename_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::AddHardLink,
+                    Some(link_from),
+                    Some(link_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::CopyToVolume,
+                    Some(copy_from),
+                    Some(copy_to),
+                ),
+                draft(dataman_model::ChangeKind::MoveToTrash, Some(trash_me), None),
+                dataman_engine::PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: dataman_model::ChangeKind::DeletePermanently,
+                    old_path: Some(extra),
+                    new_path: None,
+                    keeper_path: Some(keeper),
+                },
+                draft(
+                    dataman_model::ChangeKind::WritePatch,
+                    Some(patch_from),
+                    Some(patch_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveOldName,
+                    Some(old_name),
+                    Some(new_name),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveEmptyFolder,
+                    Some(empty),
+                    None,
+                ),
+            ],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, shown.id, approved.digest, tree)
+}
+
+fn draft(
+    kind: dataman_model::ChangeKind,
+    old_path: Option<PathBuf>,
+    new_path: Option<PathBuf>,
+) -> dataman_engine::PlanChangeDraft {
+    dataman_engine::PlanChangeDraft {
+        group: None,
+        depends_on_sequence: None,
+        kind,
+        old_path,
+        new_path,
+        keeper_path: None,
+    }
+}
+
+fn resume_killed_plan(home: &PathBuf, id: &str, digest: &str) {
+    let mut show = dataman();
+    with_data_home(&mut show, home);
+    let shown = show
+        .args(["--json", "plan", "show", id])
+        .output()
+        .expect("plan show");
+    if shown.status.success() {
+        let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+        if report["state"] == "committed" {
+            return;
+        }
+    }
+    let mut resume = dataman();
+    with_data_home(&mut resume, home);
+    let output = resume
+        .args([
+            "plan",
+            "resume",
+            id,
+            "--approve-digest",
+            digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("plan resume");
+    assert!(
+        output.status.success(),
+        "resume failed: stderr {} stdout {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+fn snapshot_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    snapshot_into(root, root, &mut out);
+    out
+}
+
+fn snapshot_into(root: &Path, current: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    let mut entries: Vec<_> = fs::read_dir(current)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if path.is_dir() {
+            out.insert(rel.clone(), b"dir".to_vec());
+            snapshot_into(root, &path, out);
+        } else {
+            out.insert(rel, fs::read(&path).unwrap());
+        }
+    }
+}
+
+fn process_was_killed(status: &ExitStatus) -> bool {
+    if status.success() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal().is_some() {
+            return true;
+        }
+    }
+    !matches!(status.code(), Some(0 | 1 | 2 | 3 | 4 | 5 | 130))
 }
 
 #[test]
