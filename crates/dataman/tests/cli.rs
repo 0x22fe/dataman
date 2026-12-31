@@ -28,6 +28,24 @@ fn with_data_home(command: &mut Command, home: &PathBuf) {
     command.env("LOCALAPPDATA", home);
 }
 
+/// Data folder the child process will open for this isolated home.
+///
+/// Linux uses `$XDG_DATA_HOME/dataman`. macOS uses
+/// `$HOME/Library/Application Support/dataman`. Windows uses
+/// `%LOCALAPPDATA%\dataman`.
+fn expected_data_dir(home: &PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library")
+            .join("Application Support")
+            .join("dataman")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        home.join("dataman")
+    }
+}
+
 #[test]
 fn version_flag_prints_name_and_package_version() {
     let output = dataman()
@@ -82,14 +100,21 @@ fn startup_creates_catalog_and_journal() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let data = home.join("dataman");
+    let data = expected_data_dir(&home);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.is_empty(),
+        "startup wrote to stderr, so the databases may not have opened: {stderr}"
+    );
     assert!(
         data.join("catalog.db").is_file(),
-        "catalog.db was not created"
+        "catalog.db was not created at {}: {stderr}",
+        data.display()
     );
     assert!(
         data.join("journal.db").is_file(),
-        "journal.db was not created"
+        "journal.db was not created at {}: {stderr}",
+        data.display()
     );
 }
 
