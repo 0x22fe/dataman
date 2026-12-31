@@ -146,15 +146,17 @@ fn warm_hook_target(clone: &Path) -> Result<(), String> {
         deadline,
         &env,
     )?;
-    warm_step(
-        &snapshot,
-        "doc tests",
-        &["test", "--workspace", "--doc", "--offline", "--no-run"],
-        deadline,
-        &env,
-    )?;
+    // `cargo test --doc` rejects `--no-run`, so compile and run the doc tests
+    // here. The timed hook still runs them again.
+    warm_step(&snapshot, "doc tests", WARM_DOC_TESTS, deadline, &env)?;
     Ok(())
 }
+
+/// Doc-test command used to warm `target/hook-target`.
+///
+/// Cargo refuses `--no-run` together with `--doc`, so this command runs the
+/// tests. The timed hook still runs them again inside the five-minute limit.
+const WARM_DOC_TESTS: &[&str] = &["test", "--workspace", "--doc", "--offline"];
 
 fn warm_step(
     dir: &Path,
@@ -220,5 +222,23 @@ fn commit_must_fail(clone: &Path, message: &str) -> Result<(), String> {
             println!("Broken staged commit was blocked, as required.");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WARM_DOC_TESTS;
+    use crate::hook::HOOK_TIMEOUT;
+    use std::time::Duration;
+
+    #[test]
+    fn warm_doc_tests_omit_no_run() {
+        assert!(WARM_DOC_TESTS.contains(&"--doc"));
+        assert!(!WARM_DOC_TESTS.contains(&"--no-run"));
+    }
+
+    #[test]
+    fn timed_hook_stays_at_five_minutes() {
+        assert_eq!(HOOK_TIMEOUT, Duration::from_secs(300));
     }
 }
