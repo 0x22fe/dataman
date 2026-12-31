@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW,
     GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, MOVEFILE_WRITE_THROUGH,
     MoveFileExW, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
 };
 
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
@@ -87,8 +92,8 @@ fn filetime_to_unix_ns(low: u32, high: u32) -> Option<i128> {
     Some(i128::from(ticks - EPOCH_DIFF) * 100)
 }
 
-/// Read a regular file. Placeholders are refused.
-pub fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError> {
+/// Open a regular file for sequential reads. Placeholders are refused.
+pub fn open_read(path: &Path) -> Result<Box<dyn crate::reader::FileReader>, PlatformError> {
     let meta = metadata(path)?;
     if meta.kind == FileKind::Symlink {
         return Err(PlatformError::io(
@@ -104,21 +109,15 @@ pub fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformErro
             path: path.to_path_buf(),
         });
     }
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(|source| PlatformError::io(path, source))?;
-    let mut bytes = Vec::new();
-    if let Some(max) = max_bytes {
-        file.take(max)
-            .read_to_end(&mut bytes)
-            .map_err(|source| PlatformError::io(path, source))?;
-    } else {
-        file.read_to_end(&mut bytes)
-            .map_err(|source| PlatformError::io(path, source))?;
-    }
-    Ok(bytes)
+    Ok(Box::new(crate::reader::OsFileReader::new(
+        path.to_path_buf(),
+        file,
+    )))
 }
 
 /// Create a new file.
@@ -280,6 +279,11 @@ fn device_from_root(root: &Path) -> Result<DeviceInfo, PlatformError> {
     if fs_type.eq_ignore_ascii_case("NTFS") {
         capabilities |= DeviceCapability::IGNORES_CASE;
     }
+    match seek_penalty(root) {
+        Some(true) => capabilities |= DeviceCapability::SPINNING_DISK,
+        Some(false) => capabilities |= DeviceCapability::SOLID_STATE,
+        None => {}
+    }
     Ok(DeviceInfo {
         stable_key: format!("winvol:{serial:08x}"),
         label: if label_text.is_empty() {
@@ -294,6 +298,55 @@ fn device_from_root(root: &Path) -> Result<DeviceInfo, PlatformError> {
         total_bytes: Some(total),
         free_bytes: Some(free),
     })
+}
+
+/// `Some(true)` when the volume incurs a seek penalty (spinning disk).
+fn seek_penalty(root: &Path) -> Option<bool> {
+    let text = root.to_string_lossy();
+    let letter = text.chars().next()?;
+    let device = format!(r"\\.\{letter}:");
+    let wide = wide_path(Path::new(&device));
+    // SAFETY: `wide` is a NUL-terminated device path such as `\\.\C:`.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    // SAFETY: DEVICE_SEEK_PENALTY_DESCRIPTOR is a plain C struct.
+    let mut descriptor = unsafe { std::mem::zeroed::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() };
+    let mut returned = 0u32;
+    // SAFETY: `handle` is live; query and descriptor are valid buffers.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            ptr::from_ref(&query).cast(),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            ptr::from_mut(&mut descriptor).cast(),
+            std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    };
+    close(handle);
+    if ok == 0 {
+        return None;
+    }
+    Some(descriptor.IncursSeekPenalty)
 }
 
 fn drive_root(path: &Path) -> Result<PathBuf, PlatformError> {

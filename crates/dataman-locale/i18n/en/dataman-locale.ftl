@@ -32,6 +32,15 @@ logs-path = Logs are stored in { $path }
 logs-export-preview = Review this redacted export before saving it.
 logs-export-saved = Saved the redacted logs to { $path }
 
+busy = Busy
+waiting-for-device = Waiting for { $device }: { $seconds } s
+stuck-keep-waiting = Keep waiting
+stuck-skip-file = Skip this file
+stuck-skip-device = Skip this device
+device-unavailable = { $device } is unavailable
+analysis-cancelled = Analysis cancelled
+analysis-timed-out = Read timed out
+
 month-1 = January
 month-2 = February
 month-3 = March

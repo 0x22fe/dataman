@@ -1,0 +1,18 @@
+[package]
+name = "dataman-worker"
+description = "Per-device queues, thread pools, cancellation, and progress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dataman-analyze = { path = "../dataman-analyze", version = "0.1.0" }
+dataman-model = { path = "../dataman-model", version = "0.1.0" }
+dataman-platform = { path = "../dataman-platform", version = "0.1.0" }
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -65,6 +65,13 @@ fn french_and_spanish_are_real_translations() {
         spanish.text("error-journal-damaged"),
         english.text("error-journal-damaged")
     );
+    assert_eq!(english.text("busy"), "Busy");
+    assert_eq!(french.text("busy"), "Occupé");
+    assert_eq!(spanish.text("busy"), "Ocupado");
+    assert_ne!(
+        french.text("waiting-for-device"),
+        english.text("waiting-for-device")
+    );
 }
 
 #[test]

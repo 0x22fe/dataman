@@ -37,6 +37,21 @@ impl DeviceInfo {
     pub fn has_hard_links(&self) -> bool {
         self.capabilities & DeviceCapability::HARD_LINKS != 0
     }
+
+    /// True when the volume is known to be a spinning disk.
+    #[must_use]
+    pub fn is_spinning_disk(&self) -> bool {
+        self.capabilities & DeviceCapability::SPINNING_DISK != 0
+    }
+
+    /// True when the volume is known to be solid-state.
+    ///
+    /// A volume that is neither spinning nor marked solid-state is treated as
+    /// unknown by the worker layer.
+    #[must_use]
+    pub fn is_solid_state(&self) -> bool {
+        self.capabilities & DeviceCapability::SOLID_STATE != 0
+    }
 }
 
 /// Filesystem types treated as network mounts.

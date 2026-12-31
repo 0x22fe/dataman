@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 5: the per-OS file layer for devices, file identity, safe rename, links, trash, cloud placeholders and fault injection.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 6: per-device worker queues, cancellation, stuck-read handling, single-pass file analysis, and recorded benchmarks.
 
 ## Current state
 
@@ -13,7 +13,9 @@ The workspace contains:
 | `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. |
-| `crates/dataman-platform` | Devices, file identity, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, and fault injection. The only crate that may use `unsafe`. |
+| `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. The only crate that may use `unsafe`. |
+| `crates/dataman-analyze` | Single-pass reader: SHA-256, entropy, header, file type, compression samples, and TLSH on the first 16 MB. |
+| `crates/dataman-worker` | One queue per device, thread pools, cancellation, progress, and stuck-read handling. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
 | `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
 | `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. |
@@ -59,7 +61,7 @@ The data folder is excluded by file identity, not only by path. `DataFolderExclu
 
 ## Platform layer
 
-All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to the operating system. `FaultFs` wraps another implementation and can fail, hang or report a crash at any listed call, so later tests can stall a device without freezing the rest of the process.
+All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to the operating system. `FaultFs` wraps another implementation and can fail, hang or report a crash at any listed call, so later tests can stall a device without freezing the rest of the process. Several calls can hang at once; `hanging_count` reports how many are blocked until `release_hangs`.
 
 - Metadata and directory listing never follow a symlink.
 - Rename uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and `MoveFileExW` without replace on Windows. An existing destination is left unchanged. Static musl builds call the `renameat2` syscall because musl 1.2.4 does not export that function.
@@ -69,8 +71,45 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 - Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails. After a Windows recycle, the receipt names the `$R` file in `$Recycle.Bin`. Find rebuilds the original path from `System.Recycle.DeletedFrom` plus `PKEY_FileName`, because DeletedFrom is the original folder. If the shell enumerator misses the item, find reads the matching `$I` record. Trash fails if that `$R` path cannot be recovered.
 - After a rename or create, the parent directory is flushed where the OS allows it.
 - Device queries run with a two-second timeout so a dead network mount cannot block the caller.
+- `FileSystem::open_read` opens a regular file for sequential reads. Analysis uses 1 MB blocks so cancel can stop within one block. `FaultFs` can hang an open or a single block.
+- Device capability bits now include spinning disk and solid-state. Linux reads `/sys/.../queue/rotational`. macOS maps a partition such as `disk1s2` to the whole disk `disk1`, then uses `DKIOCISSOLIDSTATE`. Windows uses `StorageDeviceSeekPenaltyProperty`; `IncursSeekPenalty` is a boolean. When the OS does not say, the worker layer treats the device as unknown.
 
 `history.read_only_max_rows` is now a config field, default 10,000. Cleanup of old rows still waits for the idle engine.
+
+## Workers and single-pass analysis
+
+The interface never waits for disk work. `dataman-worker` owns one bounded queue per device. `try_submit` never blocks: a full queue returns busy. The busy-queue test hangs every reader on that device so a free reader cannot drain the queue while the test fills it. Progress is one slot that workers overwrite. Cancel is acknowledged at once. Quitting does not join a thread that is stuck in an OS read.
+
+Each device gets its own workers, so a hung read on one device does not stop another:
+
+| Device | Readers at once |
+|---|---|
+| Spinning disk | 1, jobs taken in folder order |
+| Solid-state | One per CPU core, up to 8 |
+| Network | 2 |
+| Unknown | Starts at 2, adds more only while speed improves, up to 8 |
+
+When a read makes no progress:
+
+| Stuck for | What happens |
+|---|---|
+| 2 seconds | Progress lists the waiting device; other devices continue |
+| 30 seconds | The caller may keep waiting, skip the file, or skip the device |
+| `catalog.stuck_read_seconds` (300 by default) | The file is recorded as timed out and its worker is replaced. After four stuck workers, the device is marked unavailable |
+
+A file is read once, in 1 MB blocks. Each block feeds SHA-256, entropy, the first 16 bytes, file type, compression samples and the raw similarity hash. Files up to 64 MB stay in memory when the shared budget (256 MB by default) allows it. The raw similarity hash covers only the first 16 MB and is skipped for compressed or encrypted data. A file that changes during the read is retried once, then reported.
+
+These cases still need a later read, as listed in the plan: images, documents and most archives over 64 MB; large audio whose index is at the end; video, because ffmpeg opens the file itself; near-duplicate confirmation, previews and patches; and the check before a permanent deletion. Type-specific hashes, archive listing and ffmpeg land in later pull requests. The first analysis still uses a single pass.
+
+Measured on this Linux x64 VM, release build, 128 MB of 2 MB files, 4 cores:
+
+| Setup | Speed |
+|---|---|
+| Single-pass analysis, one thread | 138 MB/s |
+| Worker pool, spinning-disk plan (1 reader) | 142 MB/s |
+| Worker pool, solid-state plan | 420 MB/s |
+
+CI on Linux x64 runs the ignored benchmark tests and fails if analysis falls below 1 MB/s, which flags a large slowdown without depending on one machine's absolute speed. The commit hook does not run those ignored tests.
 
 ## JSON files
 
@@ -112,7 +151,7 @@ History retention limits are in `config.json`, including the 10,000-row cap for 
 
 ## Core types
 
-`dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest.
+`dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest. Device capabilities include a solid-state bit used by the worker layer, next to the spinning-disk bit from the plan.
 
 `SecretString` holds a password or key. Debug and Display write `[redacted]`. The type does not implement `Serialize`. The bytes are wiped on drop.
 
@@ -122,7 +161,7 @@ History retention limits are in `config.json`, including the 10,000-row cap for 
 
 - A file is closed at 20 MB or at exit, then compressed with gzip. Compression of a rotated file runs on a background thread.
 - The current file stays plain text and is flushed every second, so a kill loses at most the last second.
-- Log lines go through a bounded queue. If the queue is full, lines are dropped and the next written line records how many were dropped.
+- Log lines go through a bounded queue. If the queue is full, lines are dropped and the next written line records how many were dropped. The overflow test pauses the writer with `LogGuard::pause_writer` so a full queue is guaranteed, then resumes it before flush.
 - A panic writes `crash-<pid>-<start>.json` at once.
 - The next start compresses leftover `.jsonl` files whose lock is free, then applies retention: 30 days and 200 MB by default, both taken from `config.json`.
 - On Unix, log files are mode `0600`.
@@ -138,7 +177,7 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash 
 `dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
 
 - Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
-- Translated: readable CLI output, including the current foundation message and the database warnings. The TUI will use the same crate.
+- Translated: readable CLI output, including the current foundation message, the database warnings, and the worker messages for busy, waiting, stuck-read choices, cancel and timeout. The TUI will use the same crate.
 - Always English: command names, `--help`, `--version`, JSON, logs and MCP.
 - Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
 - A missing English file or an empty English catalog fails the `dataman-locale` build.
@@ -201,6 +240,7 @@ Every pull request runs:
 - `cargo deny` for licences and advisories
 - `cargo xtask check` for crate boundaries, translations, fuzz targets and the `ARCHITECTURE.md` rule
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
+- ignored analysis benchmarks on Linux x64, which fail if throughput drops below 1 MB/s
 - `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
 
 The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.

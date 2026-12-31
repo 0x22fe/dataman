@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -105,12 +105,15 @@ struct Shared {
     current_path: Mutex<PathBuf>,
     lock_file: Mutex<Option<File>>,
     stop: AtomicBool,
+    paused: Mutex<bool>,
+    pause_cv: Condvar,
 }
 
 enum Command {
     Line(String),
     Flush(mpsc::Sender<()>),
     Shutdown(mpsc::Sender<()>),
+    Pause(mpsc::Sender<()>),
 }
 
 enum CompressCommand {
@@ -161,6 +164,8 @@ pub fn init_with(options: LogOptions) -> Result<LogGuard, LogError> {
         current_path: Mutex::new(path.clone()),
         lock_file: Mutex::new(Some(lock_file)),
         stop: AtomicBool::new(false),
+        paused: Mutex::new(false),
+        pause_cv: Condvar::new(),
     });
 
     let writer_shared = Arc::clone(&shared);
@@ -232,11 +237,45 @@ impl LogGuard {
     pub fn dropped(&self) -> u64 {
         self.inner.dropped.load(Ordering::Relaxed)
     }
+
+    /// Pause the writer thread so tests can fill the bounded queue.
+    ///
+    /// Call [`LogGuard::resume_writer`] before [`LogGuard::flush`]. Dropping
+    /// the guard resumes the writer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LogError`] when the writer thread has already stopped.
+    pub fn pause_writer(&self) -> Result<(), LogError> {
+        let (tx, rx) = mpsc::channel();
+        self.inner.tx.send(Command::Pause(tx)).map_err(|_| {
+            LogError::io(
+                self.current_path(),
+                std::io::Error::other("log writer stopped"),
+            )
+        })?;
+        rx.recv().map_err(|_| {
+            LogError::io(
+                self.current_path(),
+                std::io::Error::other("log writer stopped"),
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Resume the writer thread after [`LogGuard::pause_writer`].
+    pub fn resume_writer(&self) {
+        if let Ok(mut paused) = self.inner.paused.lock() {
+            *paused = false;
+            self.inner.pause_cv.notify_all();
+        }
+    }
 }
 
 impl Drop for LogGuard {
     fn drop(&mut self) {
         self.inner.stop.store(true, Ordering::Relaxed);
+        self.resume_writer();
         let (tx, rx) = mpsc::channel();
         let _ = self.inner.tx.send(Command::Shutdown(tx));
         let _ = rx.recv_timeout(Duration::from_secs(5));
@@ -409,6 +448,20 @@ fn writer_loop(
                 let _ = writer.get_ref().sync_all();
                 last_flush = Instant::now();
                 let _ = done.send(());
+            }
+            Ok(Command::Pause(done)) => {
+                if let Ok(mut paused) = shared.paused.lock() {
+                    *paused = true;
+                    let _ = done.send(());
+                    while *paused {
+                        match shared.pause_cv.wait(paused) {
+                            Ok(guard) => paused = guard,
+                            Err(_) => break,
+                        }
+                    }
+                } else {
+                    let _ = done.send(());
+                }
             }
             Ok(Command::Shutdown(done)) => {
                 let _ = writer.flush();

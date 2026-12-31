@@ -95,17 +95,23 @@ fn dropped_lines_are_counted_when_the_queue_overflows() {
     options.queue_capacity = 1;
     options.flush_interval = Duration::from_secs(30);
     let guard = init_with(options).unwrap();
+    guard.pause_writer().unwrap();
     for index in 0..200 {
         tracing::info!(index, "flood");
     }
-    thread::sleep(Duration::from_millis(200));
+    assert!(
+        guard.dropped() > 0,
+        "a paused writer with queue capacity 1 must drop overflow lines, dropped={}",
+        guard.dropped()
+    );
+    guard.resume_writer();
+    guard.flush().unwrap();
     tracing::info!("after-flood");
     guard.flush().unwrap();
     let text = read_all_logs(&dir);
     assert!(
-        guard.dropped() > 0 || text.contains("\"dropped\":"),
-        "expected overflow to drop lines, dropped={}, log={text}",
-        guard.dropped()
+        text.contains("\"dropped\":"),
+        "the next written line must record how many lines were dropped, log={text}"
     );
     drop(guard);
 }
