@@ -1,0 +1,90 @@
+# Architecture
+
+dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
+
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 1: workspace, CI, commit hook, docs and logo.
+
+## Current state
+
+The workspace contains:
+
+| Crate | Role now |
+|---|---|
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work. With no arguments it reports that later front ends are not in this build yet. |
+| `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. |
+
+Toolchain: Rust 1.101.0, edition 2024, pinned in `rust-toolchain.toml`.
+
+The binary currently depends only on `clap`. It forbids `unsafe`. Every public item is documented.
+
+## Planned crate layout
+
+Later pull requests add the crates below. Front ends hold no logic. All file access goes through a `FileSystem` trait in `dataman-platform`. Only that crate may use `unsafe`.
+
+```text
+crates/
+  dataman/            the binary: CLI parsing, starts TUI or MCP
+  dataman-tui/        screens and wizards; no access to files or databases
+  dataman-mcp/        MCP server (the only tokio user)
+  dataman-engine/     catalog, plans, undo, dedupe, organize, consolidate, stats, classifiers
+  dataman-worker/     queues per device, thread pools, cancellation, progress
+  dataman-analyze/    single-pass reader, hashing, file types, similarity, archives, patches
+  dataman-store/      SQLite databases, JSON config, secrets
+  dataman-platform/   everything OS-specific, behind a FileSystem trait
+  dataman-locale/     translated text, number and date formats
+  dataman-log/        log writer, redaction, crash reports
+  dataman-model/      shared types; no I/O
+fuzz/                 fuzz targets
+xtask/                developer tasks: hooks, AI test server, translation checks
+```
+
+`cargo xtask check` already rejects a workspace member that is not on this list, and rejects a `dataman` dependency on `xtask`. When `dataman-tui` exists, the same check forbids it from depending on the store, platform, analyze or SQLite crates.
+
+## Safety rules that later crates must keep
+
+- Nothing on disk changes until the user approves a saved plan.
+- Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
+- The interface never waits for disk, database or network work.
+- The data folder is private to the user and excluded from every operation.
+
+## Data folder
+
+Not created in this revision. Later crates will use:
+
+| OS | Location |
+|---|---|
+| macOS | `~/Library/Application Support/dataman` |
+| Linux | `$XDG_DATA_HOME/dataman`, normally `~/.local/share/dataman` |
+| Windows | `%LOCALAPPDATA%\dataman` |
+
+## Commit hook
+
+`cargo xtask setup` sets `core.hooksPath` to `.githooks` and installs cargo-nextest 0.9.155.
+
+On commit, `.githooks/pre-commit` runs `cargo xtask hook`. The hook:
+
+1. Exports the Git index to `target/hook-src`, rewriting only files that changed.
+2. Builds in `target/hook-target`, isolated from the working tree.
+3. Runs `cargo fmt --check`, Clippy with warnings as errors, the full workspace build, `cargo nextest`, and doc tests.
+4. Uses no network.
+5. Stops at 5 minutes.
+
+The hook therefore tests exactly what is being committed, not unfinished edits left in the working tree. `git commit --no-verify` skips the hook; CI still requires the same checks.
+
+Linux and macOS need the hook's executable bit, which is stored in the repository. On Windows, Git's bundled shell runs the hook.
+
+## CI
+
+Every pull request runs:
+
+- format, Clippy with warnings as errors, and a missing-docs check
+- `cargo deny` for licences and advisories
+- `cargo xtask check` for crate boundaries, translations, fuzz targets and the `ARCHITECTURE.md` rule
+- build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
+- `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index
+
+Translation files and fuzz targets are not in this revision. Those checks pass until the crates that own them land, then they start enforcing.
+
+## Releases
+
+Release binaries are not built in this revision. The planned targets are static musl on Linux, and native builds on macOS and Windows, each for x64 and arm64.
