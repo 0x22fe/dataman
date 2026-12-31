@@ -117,6 +117,56 @@ pub struct OperationRow {
     pub settings_json: String,
 }
 
+/// Filters for listing operations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OperationListFilter {
+    /// Include read-only commands.
+    pub include_read_only: bool,
+    /// Restrict to one command code.
+    pub command: Option<i64>,
+    /// Restrict to operations whose settings or file changes mention this path.
+    pub path: Option<String>,
+    /// Keep operations that started at or after this Unix time in milliseconds.
+    pub since_ms: Option<i64>,
+}
+
+/// Full operation row for `history show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationDetail {
+    /// History number.
+    pub id: i64,
+    /// Command code.
+    pub command: i64,
+    /// Source code.
+    pub source: i64,
+    /// Status code.
+    pub status: i64,
+    /// Start time.
+    pub started_ms: i64,
+    /// Finish time.
+    pub finished_ms: Option<i64>,
+    /// Active working time.
+    pub active_ms: Option<i64>,
+    /// Files seen.
+    pub files_seen: i64,
+    /// Files changed.
+    pub files_changed: i64,
+    /// Files skipped.
+    pub files_skipped: i64,
+    /// Files failed.
+    pub files_failed: i64,
+    /// Bytes read.
+    pub bytes_read: i64,
+    /// Settings JSON.
+    pub settings_json: String,
+    /// Result JSON.
+    pub result_json: Option<String>,
+    /// Error message.
+    pub error_message: Option<String>,
+    /// When per-file details were removed.
+    pub details_removed_ms: Option<i64>,
+}
+
 /// Insert a plan so file changes can reference it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanInsert {
@@ -638,6 +688,103 @@ impl JournalReader {
             .map_err(|error| db_error(&self.path, error))
     }
 
+    /// Operations newest first, after `filter`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn list_operations(
+        &self,
+        filter: &OperationListFilter,
+    ) -> Result<Vec<OperationDetail>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id, command, source, status, started_ms, finished_ms, active_ms,
+                        files_seen, files_changed, files_skipped, files_failed, bytes_read,
+                        settings_json, result_json, error_message, details_removed_ms
+                 FROM operation
+                 ORDER BY id DESC",
+            )
+            .map_err(|error| db_error(&self.path, error))?;
+        let rows = statement
+            .query_map([], operation_detail_from_row)
+            .map_err(|error| db_error(&self.path, error))?;
+        let mut operations = Vec::new();
+        for row in rows {
+            let detail = row.map_err(|error| db_error(&self.path, error))?;
+            if !filter.include_read_only && is_read_only_command(detail.command) {
+                continue;
+            }
+            if filter
+                .command
+                .is_some_and(|command| command != detail.command)
+            {
+                continue;
+            }
+            if filter
+                .since_ms
+                .is_some_and(|since| detail.started_ms < since)
+            {
+                continue;
+            }
+            if let Some(path) = &filter.path
+                && !self.operation_mentions_path(&detail, path)?
+            {
+                continue;
+            }
+            operations.push(detail);
+        }
+        Ok(operations)
+    }
+
+    /// Load one operation with totals and errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn operation_detail(&self, id: i64) -> Result<Option<OperationDetail>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT id, command, source, status, started_ms, finished_ms, active_ms,
+                        files_seen, files_changed, files_skipped, files_failed, bytes_read,
+                        settings_json, result_json, error_message, details_removed_ms
+                 FROM operation WHERE id = ?1",
+                params![id],
+                operation_detail_from_row,
+            )
+            .optional()
+            .map_err(|error| db_error(&self.path, error))
+    }
+
+    fn operation_mentions_path(
+        &self,
+        detail: &OperationDetail,
+        path: &str,
+    ) -> Result<bool, StoreError> {
+        if detail.settings_json.contains(path) {
+            return Ok(true);
+        }
+        if detail
+            .result_json
+            .as_ref()
+            .is_some_and(|json| json.contains(path))
+        {
+            return Ok(true);
+        }
+        let changes = self.file_changes_for_operation(detail.id)?;
+        Ok(changes.iter().any(|change| {
+            change
+                .old_path
+                .as_ref()
+                .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(path))
+                || change
+                    .new_path
+                    .as_ref()
+                    .is_some_and(|bytes| String::from_utf8_lossy(bytes).contains(path))
+        }))
+    }
+
     /// Count operations.
     ///
     /// # Errors
@@ -683,6 +830,42 @@ impl JournalReader {
         }
         Ok(changes)
     }
+}
+
+fn operation_detail_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationDetail> {
+    Ok(OperationDetail {
+        id: row.get(0)?,
+        command: row.get(1)?,
+        source: row.get(2)?,
+        status: row.get(3)?,
+        started_ms: row.get(4)?,
+        finished_ms: row.get(5)?,
+        active_ms: row.get(6)?,
+        files_seen: row.get(7)?,
+        files_changed: row.get(8)?,
+        files_skipped: row.get(9)?,
+        files_failed: row.get(10)?,
+        bytes_read: row.get(11)?,
+        settings_json: row.get(12)?,
+        result_json: row.get(13)?,
+        error_message: row.get(14)?,
+        details_removed_ms: row.get(15)?,
+    })
+}
+
+fn is_read_only_command(command: i64) -> bool {
+    matches!(
+        dataman_model::OperationCommand::from_code(command),
+        Some(
+            dataman_model::OperationCommand::Catalog
+                | dataman_model::OperationCommand::Stats
+                | dataman_model::OperationCommand::Find
+                | dataman_model::OperationCommand::Devices
+                | dataman_model::OperationCommand::History
+                | dataman_model::OperationCommand::Doctor
+                | dataman_model::OperationCommand::Logs
+        )
+    )
 }
 
 fn inspect_journal(path: &Path) -> Result<(), StoreError> {

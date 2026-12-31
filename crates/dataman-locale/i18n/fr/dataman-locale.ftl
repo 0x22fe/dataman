@@ -53,6 +53,48 @@ error-live-unavailable = Le catalogue en direct n'est pas encore disponible.
 error-nothing-to-resume = Aucun catalogue inachevé à reprendre.
 error-catalog-busy = Un autre catalogue est déjà en cours.
 
+stats-progress = Lecture du catalogue…
+stats-totals = { $files } fichiers, { $bytes } octets, { $allocated } octets utilisés sur le disque.
+stats-breakdown = Par { $by }
+stats-breakdown-line = { $name } : { $files } fichiers, { $bytes } octets
+stats-largest-files = Plus gros fichiers
+stats-largest-folders = Plus gros dossiers
+stats-largest-line = { $path } ({ $bytes } octets)
+stats-duplicates = Économies de doublons d'après le catalogue : { $bytes } octets.
+stats-near-duplicates = Économies de quasi-doublons d'après le catalogue : { $bytes } octets.
+stats-compression = Économies de compression estimées : { $bytes } octets (estimation).
+stats-coverage = Couverture : { $analyzed } analysés, { $pending } en attente, { $skipped } ignorés, { $failed } en échec.
+stats-errors = { $count ->
+    [one] { $count } erreur de catalogue
+   *[other] { $count } erreurs de catalogue
+}
+stats-error-line = { $path } : { $message }
+
+find-progress = Recherche dans le catalogue…
+find-count = { $count ->
+    [one] { $count } correspondance
+   *[other] { $count } correspondances
+}
+find-line = { $path } ({ $bytes } octets, { $mime })
+
+history-progress = Lecture de l'historique…
+history-empty = Aucune opération à afficher.
+history-line = { $id }  { $command }  { $status }  { $when }
+history-show-header = Opération { $id } : { $command }
+history-show-status = État : { $status }
+history-show-when = Début : { $when }
+history-show-settings = Réglages : { $settings }
+history-show-totals = Fichiers vus { $seen }, modifiés { $changed }, ignorés { $skipped }, en échec { $failed }.
+history-show-error = Erreur : { $message }
+history-file-line = { $kind } { $path } ({ $state })
+history-details-removed = Les détails ont été supprimés. Cette opération ne peut pas être annulée.
+error-undo-unavailable = L'annulation n'est pas encore disponible.
+error-prune-unavailable = Le nettoyage de l'historique n'est pas encore disponible.
+error-history-missing = Il n'y a pas d'opération { $id }.
+error-bad-size = Impossible de lire la taille { $value }.
+error-bad-date = Impossible de lire la date { $value }.
+error-bad-command = Commande inconnue { $name }.
+
 month-1 = janvier
 month-2 = février
 month-3 = mars

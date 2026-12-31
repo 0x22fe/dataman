@@ -20,9 +20,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW,
-    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW, OPEN_EXISTING,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileStandardInfo, FlushFileBuffers, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetLogicalDrives,
+    GetVolumeInformationW, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
@@ -43,6 +43,7 @@ pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {
     let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
     // SAFETY: `handle` is a live file handle and `info` is a valid out pointer.
     let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    let allocated = allocation_size(handle);
     close(handle);
     if ok == 0 {
         return Err(PlatformError::io(path, io::Error::last_os_error()));
@@ -65,6 +66,7 @@ pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {
         path: path.to_path_buf(),
         kind,
         size,
+        allocated,
         mtime_ns,
         ctime_ns: None,
         file_id: Some(FileId::from_windows(
@@ -76,6 +78,25 @@ pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {
         hidden: attrs & FILE_ATTRIBUTE_HIDDEN != 0,
         mode: None,
     })
+}
+
+fn allocation_size(handle: HANDLE) -> Option<u64> {
+    // SAFETY: FILE_STANDARD_INFO is a plain C struct of integers.
+    let mut info = unsafe { std::mem::zeroed::<FILE_STANDARD_INFO>() };
+    // SAFETY: `handle` is a live file handle and `info` is a valid out pointer.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileStandardInfo,
+            (&mut info as *mut FILE_STANDARD_INFO).cast(),
+            u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).unwrap_or(0),
+        )
+    };
+    if ok == 0 {
+        None
+    } else {
+        u64::try_from(info.AllocationSize).ok()
+    }
 }
 
 fn is_placeholder(attrs: u32) -> bool {

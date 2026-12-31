@@ -26,6 +26,8 @@ pub struct FileMeta {
     pub kind: FileKind,
     /// Size in bytes. Directories report 0.
     pub size: u64,
+    /// Bytes really used on disk, when the OS reports them.
+    pub allocated: Option<u64>,
     /// Modified time in nanoseconds since the Unix epoch, if the OS reports it.
     pub mtime_ns: Option<i128>,
     /// Status-change time in nanoseconds since the Unix epoch, if the OS reports it.

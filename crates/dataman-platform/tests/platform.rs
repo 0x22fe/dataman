@@ -42,6 +42,8 @@ fn identity_is_stable_and_shared_by_hard_links() {
     let other = dir.join("c.txt");
     fs.write_new(&other, b"other").unwrap();
     assert_ne!(first.file_id, fs.metadata(&other).unwrap().file_id);
+    assert!(first.allocated.is_some());
+    assert_eq!(first.allocated, linked.allocated);
 }
 
 #[test]

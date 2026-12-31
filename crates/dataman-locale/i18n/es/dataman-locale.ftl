@@ -53,6 +53,48 @@ error-live-unavailable = El catálogo en vivo aún no está disponible.
 error-nothing-to-resume = No hay un catálogo sin terminar para reanudar.
 error-catalog-busy = Ya hay otro catálogo en ejecución.
 
+stats-progress = Leyendo el catálogo…
+stats-totals = { $files } archivos, { $bytes } bytes, { $allocated } bytes usados en disco.
+stats-breakdown = Por { $by }
+stats-breakdown-line = { $name }: { $files } archivos, { $bytes } bytes
+stats-largest-files = Archivos más grandes
+stats-largest-folders = Carpetas más grandes
+stats-largest-line = { $path } ({ $bytes } bytes)
+stats-duplicates = Ahorro por duplicados según el catálogo: { $bytes } bytes.
+stats-near-duplicates = Ahorro por casi duplicados según el catálogo: { $bytes } bytes.
+stats-compression = Ahorro de compresión estimado: { $bytes } bytes (estimación).
+stats-coverage = Cobertura: { $analyzed } analizados, { $pending } pendientes, { $skipped } omitidos, { $failed } fallidos.
+stats-errors = { $count ->
+    [one] { $count } error de catálogo
+   *[other] { $count } errores de catálogo
+}
+stats-error-line = { $path }: { $message }
+
+find-progress = Buscando en el catálogo…
+find-count = { $count ->
+    [one] { $count } coincidencia
+   *[other] { $count } coincidencias
+}
+find-line = { $path } ({ $bytes } bytes, { $mime })
+
+history-progress = Leyendo el historial…
+history-empty = No hay operaciones que mostrar.
+history-line = { $id }  { $command }  { $status }  { $when }
+history-show-header = Operación { $id }: { $command }
+history-show-status = Estado: { $status }
+history-show-when = Inicio: { $when }
+history-show-settings = Ajustes: { $settings }
+history-show-totals = Archivos vistos { $seen }, cambiados { $changed }, omitidos { $skipped }, fallidos { $failed }.
+history-show-error = Error: { $message }
+history-file-line = { $kind } { $path } ({ $state })
+history-details-removed = Se eliminaron los detalles. Esta operación no se puede deshacer.
+error-undo-unavailable = Deshacer aún no está disponible.
+error-prune-unavailable = La limpieza del historial aún no está disponible.
+error-history-missing = No existe la operación { $id }.
+error-bad-size = No se puede leer el tamaño { $value }.
+error-bad-date = No se puede leer la fecha { $value }.
+error-bad-command = Comando desconocido { $name }.
+
 month-1 = enero
 month-2 = febrero
 month-3 = marzo

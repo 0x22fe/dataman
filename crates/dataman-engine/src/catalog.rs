@@ -675,6 +675,7 @@ fn record_entry(
         name,
         kind,
         size: i64::try_from(meta.size).unwrap_or(0),
+        allocated: meta.allocated.and_then(|value| i64::try_from(value).ok()),
         mtime_ns: meta.mtime_ns.and_then(i128_to_i64),
         ctime_ns: meta.ctime_ns.and_then(i128_to_i64),
         file_id: meta.file_id.as_ref().map(|id| id.as_bytes().to_vec()),

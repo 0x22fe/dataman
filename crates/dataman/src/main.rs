@@ -1,8 +1,9 @@
 //! `dataman` binary: parse arguments and dispatch to a front end.
 //!
 //! `--version` and `--help` stay in English. `--lang` chooses the language of
-//! readable output. This build runs `catalog` and `devices`. Later pull
-//! requests add the TUI, the other CLI commands and the MCP server.
+//! readable output. This build runs `catalog`, `devices`, `stats`, `find` and
+//! read-only `history`. Later pull requests add the TUI, the other CLI
+//! commands and the MCP server.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
