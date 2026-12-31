@@ -55,6 +55,7 @@ pub use sqlite::{MIN_SQLITE_VERSION, sqlite_version_ok};
 pub use store::{CatalogHealth, Store};
 pub use test_crash::{
     after_file_change, after_journal_write, before_file_change, before_journal_write,
+    crash_steps_seen,
 };
 
 pub use dataman_model;

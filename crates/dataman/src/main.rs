@@ -16,11 +16,21 @@ use dataman::cli::Cli;
 /// Parse arguments and run the selected front end.
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.run() {
+    let code = match cli.run() {
         Ok(outcome) => ExitCode::from(outcome.code),
         Err(error) => {
             eprintln!("dataman: {error}");
             ExitCode::from(1)
         }
-    }
+    };
+    write_crash_report();
+    code
+}
+
+/// Record how many test crash steps a finished run reached.
+fn write_crash_report() {
+    let Ok(path) = std::env::var("DATAMAN_TEST_CRASH_REPORT") else {
+        return;
+    };
+    let _ = std::fs::write(path, dataman_store::crash_steps_seen().to_string());
 }

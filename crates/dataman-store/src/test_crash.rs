@@ -2,6 +2,8 @@
 //!
 //! The kill-at-every-step tests set that variable to a step number. When the
 //! process reaches that step it aborts, so Drop does not run.
+//! `DATAMAN_TEST_CRASH_REPORT` asks a finished run to record how many steps it
+//! reached.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,15 +29,20 @@ pub fn after_file_change() {
     hit();
 }
 
+/// How many crash steps this process has reached.
+#[must_use]
+pub fn crash_steps_seen() -> usize {
+    STEP.load(Ordering::SeqCst)
+}
+
 fn hit() {
-    let Ok(spec) = std::env::var("DATAMAN_TEST_CRASH") else {
+    let crash = std::env::var("DATAMAN_TEST_CRASH").ok();
+    let report = std::env::var_os("DATAMAN_TEST_CRASH_REPORT").is_some();
+    if crash.is_none() && !report {
         return;
-    };
-    let Ok(want) = spec.parse::<usize>() else {
-        return;
-    };
+    }
     let seen = STEP.fetch_add(1, Ordering::SeqCst) + 1;
-    if seen == want {
+    if crash.and_then(|spec| spec.parse::<usize>().ok()) == Some(seen) {
         std::process::abort();
     }
 }

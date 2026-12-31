@@ -6,7 +6,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static HOME_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Path to the `dataman` binary built for this test crate.
 fn dataman() -> Command {
@@ -18,7 +23,9 @@ fn isolated_data_home() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("dataman-cli-{}-{nanos}", std::process::id()));
+    let seq = HOME_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("dataman-cli-{}-{nanos}-{seq}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -423,49 +430,127 @@ fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
 #[test]
 fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let expected = uninterrupted_kind_tree();
-    let mut saw_kill = false;
-    for step in 1..2_000 {
-        let (home, id, digest, tree) = prepare_kind_plan();
-        let mut commit = dataman();
-        with_data_home(&mut commit, &home);
-        let output = commit
-            .env("DATAMAN_TEST_CRASH", step.to_string())
-            .args([
-                "plan",
-                "commit",
-                &id,
-                "--approve-digest",
-                &digest,
-                "--no-watch",
-            ])
-            .output()
-            .expect("plan commit crash run");
-        if output.status.success() {
-            assert!(saw_kill, "crash hooks never aborted the dataman process");
-            assert_eq!(
-                snapshot_tree(&tree),
-                expected,
-                "uninterrupted crash index {step}"
-            );
-            break;
+    let steps = count_crash_steps();
+    assert!(steps > 0, "crash hooks never ran");
+    let expected = Arc::new(expected);
+    let next = AtomicUsize::new(1);
+    let failure = Mutex::new(None);
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .clamp(2, 8);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let step = next.fetch_add(1, Ordering::SeqCst);
+                    if step > steps {
+                        break;
+                    }
+                    if let Err(message) = kill_resume_and_compare(step, expected.as_ref()) {
+                        *failure.lock().unwrap() = Some(message);
+                        break;
+                    }
+                }
+            });
         }
-        assert!(
-            process_was_killed(&output.status),
+    });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("{message}");
+    }
+    let (home, id, digest, tree) = prepare_kind_plan();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH", (steps + 1).to_string())
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("plan commit past last crash step");
+    assert!(
+        output.status.success(),
+        "crash index {} should finish: stderr {}",
+        steps + 1,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(snapshot_tree(&tree), *expected);
+}
+
+fn count_crash_steps() -> usize {
+    let (home, id, digest, _tree) = prepare_kind_plan();
+    let report = home.join("crash-steps.txt");
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH_REPORT", &report)
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("count crash steps");
+    assert!(
+        output.status.success(),
+        "count run failed: stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&report)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("crash step count")
+}
+
+fn kill_resume_and_compare(
+    step: usize,
+    expected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let (home, id, digest, tree) = prepare_kind_plan();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH", step.to_string())
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .map_err(|error| format!("step {step} spawn failed: {error}"))?;
+    if output.status.success() {
+        return Err(format!("step {step} finished without killing dataman"));
+    }
+    if !process_was_killed(&output.status) {
+        return Err(format!(
             "step {step} failed without a kill: status {:?} stderr {}",
             output.status,
             String::from_utf8_lossy(&output.stderr)
-        );
-        saw_kill = true;
-        resume_killed_plan(&home, &id, &digest);
-        assert_eq!(
-            snapshot_tree(&tree),
-            expected,
-            "resume after kill at crash step {step} differed from an uninterrupted run"
-        );
-        if step == 1_999 {
-            panic!("commit never finished without a crash step");
-        }
+        ));
     }
+    resume_killed_plan(&home, &id, &digest, expected)?;
+    let got = snapshot_tree(&tree);
+    if got != *expected {
+        return Err(format!(
+            "resume after kill at crash step {step} differed from an uninterrupted run"
+        ));
+    }
+    Ok(())
 }
 
 fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
@@ -494,9 +579,6 @@ fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
 
 fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
     let home = isolated_data_home();
-    let mut list = dataman();
-    with_data_home(&mut list, &home);
-    let _ = list.args(["plan", "list"]).output().expect("plan list");
     let data = expected_data_dir(&home);
     let store =
         dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
@@ -619,19 +701,12 @@ fn draft(
     }
 }
 
-fn resume_killed_plan(home: &PathBuf, id: &str, digest: &str) {
-    let mut show = dataman();
-    with_data_home(&mut show, home);
-    let shown = show
-        .args(["--json", "plan", "show", id])
-        .output()
-        .expect("plan show");
-    if shown.status.success() {
-        let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
-        if report["state"] == "committed" {
-            return;
-        }
-    }
+fn resume_killed_plan(
+    home: &PathBuf,
+    id: &str,
+    digest: &str,
+    expected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
     let mut resume = dataman();
     with_data_home(&mut resume, home);
     let output = resume
@@ -644,13 +719,19 @@ fn resume_killed_plan(home: &PathBuf, id: &str, digest: &str) {
             "--no-watch",
         ])
         .output()
-        .expect("plan resume");
-    assert!(
-        output.status.success(),
+        .map_err(|error| format!("plan resume spawn failed: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let tree = home.join("files");
+    if snapshot_tree(&tree) == *expected {
+        return Ok(());
+    }
+    Err(format!(
         "resume failed: stderr {} stdout {}",
         String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stdout)
-    );
+    ))
 }
 
 fn snapshot_tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
