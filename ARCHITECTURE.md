@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 4: `catalog.db` and `journal.db`, including the `operation` and `file_change` tables, one writer per database, backups and corruption handling.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 5: the per-OS file layer for devices, file identity, safe rename, links, trash, cloud placeholders and fault injection.
 
 ## Current state
 
@@ -13,13 +13,14 @@ The workspace contains:
 | `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. |
+| `crates/dataman-platform` | Devices, file identity, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, and fault injection. The only crate that may use `unsafe`. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
 | `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
 | `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. |
 
 Toolchain: Rust 1.101.0, edition 2024, pinned in `rust-toolchain.toml`.
 
-Every crate forbids `unsafe`. Every public item is documented.
+Every crate except `dataman-platform` forbids `unsafe`. Every public item is documented.
 
 ## Paths
 
@@ -52,9 +53,24 @@ dataman/
   backups/  tmp/
 ```
 
-`DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files and database files are mode `0600`. On Linux a network filesystem (`nfs`, `cifs`, `smb3`, `fuse.sshfs` and similar) is refused. A Windows UNC path is refused.
+`DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files and database files are mode `0600`. The platform crate refuses a data folder on a network mount: Linux network filesystems, macOS volumes without `MNT_LOCAL`, Windows UNC paths and mapped drives whose `GetDriveTypeW` is remote. A hung mount query times out and is treated as network, so SQLite WAL is never opened there.
 
-Until `dataman-platform` lands in PR 5, store uses `std::fs` directly. Exclusion by file identity, mapped Windows network drives, and macOS network mounts need the platform crate.
+The data folder is excluded by file identity, not only by path. `DataFolderExclusion` captures the folder's device and inode, or Windows volume serial and file index. A symlink or a second name for the same folder is still excluded. Cataloging itself lands in PR 7 and will use this check.
+
+## Platform layer
+
+All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to the operating system. `FaultFs` wraps another implementation and can fail, hang or report a crash at any listed call, so later tests can stall a device without freezing the rest of the process.
+
+- Metadata and directory listing never follow a symlink.
+- Rename uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and `MoveFileExW` without replace on Windows. An existing destination is left unchanged. Static musl builds call the `renameat2` syscall because musl 1.2.4 does not export that function.
+- Hard links use the OS link call and refuse an existing destination name.
+- File identity is device plus inode on Unix, and volume serial plus file index on Windows. Inode numbers alone are never compared across devices.
+- Reads refuse a symlink and refuse an online-only cloud placeholder. macOS checks `SF_DATALESS` and turns off dataless materialisation for the process. Windows checks `OFFLINE`, `RECALL_ON_OPEN` and `RECALL_ON_DATA_ACCESS`.
+- Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails. After a Windows recycle, the receipt names the `$R` file in `$Recycle.Bin`. Find rebuilds the original path from `System.Recycle.DeletedFrom` plus `PKEY_FileName`, because DeletedFrom is the original folder. If the shell enumerator misses the item, find reads the matching `$I` record. Trash fails if that `$R` path cannot be recovered.
+- After a rename or create, the parent directory is flushed where the OS allows it.
+- Device queries run with a two-second timeout so a dead network mount cannot block the caller.
+
+`history.read_only_max_rows` is now a config field, default 10,000. Cleanup of old rows still waits for the idle engine.
 
 ## JSON files
 
@@ -65,6 +81,7 @@ Every file has a `schema_version`. This build writes version 1. Published schema
 - A damaged file is never rewritten, including by a later save.
 - A file whose `schema_version` is newer than this build is opened read-only.
 - A missing `config.json` or `providers.json` loads as defaults and is not written until something saves.
+- An older `config.json` without `history.read_only_max_rows` loads that field as 10,000.
 
 `secrets.json` is parsed as an envelope only. Master-password encryption is PR 16.
 
@@ -89,9 +106,9 @@ The journal schema is also the one in the plan. Every run of a command is one ro
 
 An operation row is saved as running before work starts, then updated, then finished. At startup, a running row whose process is gone becomes interrupted. If the journal cannot save a changing command, that command must refuse to start; a read-only command continues with a warning. The later command crates enforce that rule.
 
-Journal backups live in `backups/journal-<time>.db`. The last five are kept. After a restore, file-changing writes stay blocked until the restored history is compared with the disk. That comparison needs the platform and plan engine, so it lands with those later pull requests. Until then the store reports `needs_disk_comparison`.
+Journal backups live in `backups/journal-<time>.db`. The last five are kept. After a restore, the store looks up every recorded old and new path on disk and reports whether each path is present, and whether a stored identity, size or time still matches when those values were saved. File-changing writes stay blocked. Deciding retry, done or needs-attention is the plan engine in PR 10.
 
-History retention limits are in `config.json`. Cleanup of old rows waits for the idle engine.
+History retention limits are in `config.json`, including the 10,000-row cap for read-only operations. Cleanup of old rows waits for the idle engine.
 
 ## Core types
 
@@ -114,7 +131,7 @@ History retention limits are in `config.json`. Cleanup of old rows waits for the
 
 `dataman logs path|show|export` is listed in the plan and lands with the other CLI commands. The library functions are in this revision.
 
-A segfault handler needs `unsafe`, which only `dataman-platform` may use. Until PR 5, crash reports cover panics. A kill still leaves the flushed plain-text log, which the next start compresses.
+A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash reports still cover panics. A kill still leaves the flushed plain-text log, which the next start compresses.
 
 ## Languages
 
@@ -188,7 +205,7 @@ Every pull request runs:
 
 The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.
 
-Linux CI builds are static musl. Bundled SQLite is compiled with the musl toolchain on those jobs.
+Linux CI builds are static musl. Bundled SQLite is compiled with the musl toolchain on those jobs. The platform tests are the same suite on Linux, macOS and Windows.
 
 ## Releases
 

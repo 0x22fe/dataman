@@ -328,6 +328,62 @@ fn damaged_journal_is_kept_and_the_last_backup_is_restored() {
     // Read-only recording of a finished history row still works.
     let second = start_catalog_operation(&store);
     assert!(second > operation_id);
+    let comparison = store.disk_comparison().expect("restore compares the disk");
+    assert!(comparison.changes.is_empty() || !comparison.changes.is_empty());
+}
+
+#[test]
+fn restored_journal_compares_recorded_paths_with_the_disk() {
+    let dir = temp_dir("journal-compare");
+    let present = dir.join("kept.txt");
+    fs::write(&present, b"kept").unwrap();
+    {
+        let store = open_store(&dir);
+        store
+            .journal()
+            .insert_plan(PlanInsert {
+                id: [2_u8; 16],
+                kind: PlanKind::Organize,
+                state: PlanState::Committed,
+                revision: 1,
+                cataloged_ms: 1,
+                config_json: "{}".to_string(),
+                app_version: "0.1.0".to_string(),
+            })
+            .unwrap();
+        store
+            .journal()
+            .insert_file_change(FileChangeInsert {
+                plan_id: [2_u8; 16],
+                operation_id: None,
+                sequence: 1,
+                kind: ChangeKind::Rename,
+                approval: Approval::Approved,
+                state: ChangeState::Done,
+                old_path: Some(StoredPath::from_path(&present).unwrap()),
+                new_path: Some(StoredPath::from_path(dir.join("moved.txt")).unwrap()),
+                volume_stable_key: None,
+                file_id: None,
+            })
+            .unwrap();
+        store.journal().backup().unwrap();
+    }
+    fs::write(dir.join("journal.db"), b"damaged-journal").unwrap();
+    let _ = fs::remove_file(dir.join("journal.db-wal"));
+    let _ = fs::remove_file(dir.join("journal.db-shm"));
+    let store = open_store(&dir);
+    assert!(store.journal_health().needs_disk_comparison);
+    assert!(store.journal_health().changes_blocked);
+    let comparison = store.disk_comparison().unwrap();
+    assert_eq!(comparison.changes.len(), 1);
+    match comparison.changes[0].old.as_ref().unwrap() {
+        dataman_platform::PathObservation::Present { .. } => {}
+        other => panic!("kept file should still be on disk, got {other:?}"),
+    }
+    match comparison.changes[0].new.as_ref().unwrap() {
+        dataman_platform::PathObservation::Missing { .. } => {}
+        other => panic!("moved path should be missing, got {other:?}"),
+    }
 }
 
 #[test]

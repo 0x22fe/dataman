@@ -1,0 +1,355 @@
+//! Windows metadata, identity, rename, devices, network drives and trash.
+
+#![allow(unsafe_code)]
+
+use std::ffi::OsStr;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use crate::device::DeviceInfo;
+use crate::error::PlatformError;
+use crate::identity::FileId;
+use crate::meta::{FileKind, FileMeta};
+use dataman_model::{DeviceCapability, DeviceClass};
+use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FlushFileBuffers, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, MOVEFILE_WRITE_THROUGH,
+    MoveFileExW, OPEN_EXISTING,
+};
+
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+
+/// No-op on Windows; placeholders are detected from attributes.
+pub fn prepare_cloud_policy() {}
+
+/// Metadata without following a reparse point.
+pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {
+    let wide = wide_path(path);
+    let handle = open_handle(path, &wide)?;
+    // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers.
+    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    // SAFETY: `handle` is a live file handle and `info` is a valid out pointer.
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+    close(handle);
+    if ok == 0 {
+        return Err(PlatformError::io(path, io::Error::last_os_error()));
+    }
+    let attrs = info.dwFileAttributes;
+    let kind = if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        FileKind::Symlink
+    } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        FileKind::Directory
+    } else {
+        FileKind::File
+    };
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let file_index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    let mtime_ns = filetime_to_unix_ns(
+        info.ftLastWriteTime.dwLowDateTime,
+        info.ftLastWriteTime.dwHighDateTime,
+    );
+    Ok(FileMeta {
+        path: path.to_path_buf(),
+        kind,
+        size,
+        mtime_ns,
+        file_id: Some(FileId::from_windows(
+            u64::from(info.dwVolumeSerialNumber),
+            file_index,
+        )),
+        link_count: Some(u64::from(info.nNumberOfLinks)),
+        cloud_placeholder: is_placeholder(attrs),
+        hidden: attrs & FILE_ATTRIBUTE_HIDDEN != 0,
+        mode: None,
+    })
+}
+
+fn is_placeholder(attrs: u32) -> bool {
+    attrs & FILE_ATTRIBUTE_OFFLINE != 0
+        || attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0
+        || attrs & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0
+}
+
+fn filetime_to_unix_ns(low: u32, high: u32) -> Option<i128> {
+    let ticks = (u64::from(high) << 32) | u64::from(low);
+    const EPOCH_DIFF: u64 = 116_444_736_000_000_000;
+    if ticks < EPOCH_DIFF {
+        return None;
+    }
+    Some(i128::from(ticks - EPOCH_DIFF) * 100)
+}
+
+/// Read a regular file. Placeholders are refused.
+pub fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError> {
+    let meta = metadata(path)?;
+    if meta.kind == FileKind::Symlink {
+        return Err(PlatformError::io(
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to read a reparse point",
+            ),
+        ));
+    }
+    if meta.cloud_placeholder {
+        return Err(PlatformError::CloudPlaceholder {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|source| PlatformError::io(path, source))?;
+    let mut bytes = Vec::new();
+    if let Some(max) = max_bytes {
+        file.take(max)
+            .read_to_end(&mut bytes)
+            .map_err(|source| PlatformError::io(path, source))?;
+    } else {
+        file.read_to_end(&mut bytes)
+            .map_err(|source| PlatformError::io(path, source))?;
+    }
+    Ok(bytes)
+}
+
+/// Create a new file.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|source| {
+            if source.kind() == io::ErrorKind::AlreadyExists {
+                PlatformError::AlreadyExists {
+                    path: path.to_path_buf(),
+                }
+            } else {
+                PlatformError::io(path, source)
+            }
+        })?;
+    file.write_all(bytes)
+        .map_err(|source| PlatformError::io(path, source))?;
+    file.sync_all()
+        .map_err(|source| PlatformError::io(path, source))?;
+    Ok(())
+}
+
+/// Rename without overwrite.
+pub fn rename_noreplace(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    let from_w = wide_path(from);
+    let to_w = wide_path(to);
+    // SAFETY: both buffers are NUL-terminated UTF-16 paths. Flags omit REPLACE.
+    let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::AlreadyExists || error.raw_os_error() == Some(183) {
+            return Err(PlatformError::AlreadyExists {
+                path: to.to_path_buf(),
+            });
+        }
+        return Err(PlatformError::io(from, error));
+    }
+    if let Some(parent) = to.parent() {
+        let _ = sync_dir(parent);
+    }
+    Ok(())
+}
+
+/// Flush a file.
+pub fn sync_file(path: &Path) -> Result<(), PlatformError> {
+    let file = fs::File::open(path).map_err(|source| PlatformError::io(path, source))?;
+    file.sync_all()
+        .map_err(|source| PlatformError::io(path, source))
+}
+
+/// Flush a directory handle.
+pub fn sync_dir(path: &Path) -> Result<(), PlatformError> {
+    let wide = wide_path(path);
+    let handle = open_handle(path, &wide)?;
+    // SAFETY: `handle` is a live directory handle.
+    let ok = unsafe { FlushFileBuffers(handle) };
+    close(handle);
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() == io::ErrorKind::InvalidInput {
+            return Ok(());
+        }
+        return Err(PlatformError::io(path, error));
+    }
+    Ok(())
+}
+
+/// List drive letters.
+pub fn list_devices() -> Result<Vec<DeviceInfo>, PlatformError> {
+    // SAFETY: GetLogicalDrives takes no pointers.
+    let mask = unsafe { GetLogicalDrives() };
+    let mut devices = Vec::new();
+    for index in 0..26 {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let letter = (b'A' + index) as char;
+        let root = PathBuf::from(format!("{letter}:\\"));
+        if let Ok(device) = device_from_root(&root) {
+            devices.push(device);
+        }
+    }
+    Ok(devices)
+}
+
+/// Device for `path`.
+pub fn device_for_path(path: &Path) -> Result<DeviceInfo, PlatformError> {
+    let text = path.to_string_lossy();
+    if text.starts_with(r"\\") || text.starts_with("//") {
+        return Ok(DeviceInfo {
+            stable_key: format!("unc:{text}"),
+            label: None,
+            class: DeviceClass::Network,
+            fs_type: "UNC".to_string(),
+            mount_path: path.to_path_buf(),
+            capabilities: 0,
+            total_bytes: None,
+            free_bytes: None,
+        });
+    }
+    let root = drive_root(path)?;
+    device_from_root(&root)
+}
+
+fn device_from_root(root: &Path) -> Result<DeviceInfo, PlatformError> {
+    let wide = wide_path(root);
+    // SAFETY: `wide` is a NUL-terminated drive root such as `C:\`.
+    let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
+    let class = match drive_type {
+        2 => DeviceClass::Removable,
+        4 => DeviceClass::Network,
+        5 => DeviceClass::Optical,
+        6 => DeviceClass::Virtual,
+        _ => DeviceClass::Internal,
+    };
+    let mut fs_name = [0u16; 32];
+    let mut label = [0u16; 64];
+    let mut serial = 0u32;
+    let mut max_component = 0u32;
+    let mut flags = 0u32;
+    // SAFETY: all out pointers refer to live buffers.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            wide.as_ptr(),
+            label.as_mut_ptr(),
+            label.len() as u32,
+            &mut serial,
+            &mut max_component,
+            &mut flags,
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    let fs_type = if ok == 0 {
+        "unknown".to_string()
+    } else {
+        utf16_to_string(&fs_name)
+    };
+    let label_text = utf16_to_string(&label);
+    let mut total = 0u64;
+    let mut free = 0u64;
+    // SAFETY: out pointers are live u64s.
+    unsafe {
+        GetDiskFreeSpaceExW(wide.as_ptr(), ptr::null_mut(), &mut total, &mut free);
+    }
+    let mut capabilities = DeviceCapability::HARD_LINKS;
+    if fs_type.eq_ignore_ascii_case("ReFS") {
+        capabilities |= DeviceCapability::CLONES;
+    }
+    if matches!(
+        fs_type.to_ascii_uppercase().as_str(),
+        "FAT" | "FAT32" | "EXFAT"
+    ) {
+        capabilities &= !DeviceCapability::HARD_LINKS;
+        capabilities |= DeviceCapability::IGNORES_CASE;
+    }
+    if fs_type.eq_ignore_ascii_case("NTFS") {
+        capabilities |= DeviceCapability::IGNORES_CASE;
+    }
+    Ok(DeviceInfo {
+        stable_key: format!("winvol:{serial:08x}"),
+        label: if label_text.is_empty() {
+            None
+        } else {
+            Some(label_text)
+        },
+        class,
+        fs_type,
+        mount_path: root.to_path_buf(),
+        capabilities,
+        total_bytes: Some(total),
+        free_bytes: Some(free),
+    })
+}
+
+fn drive_root(path: &Path) -> Result<PathBuf, PlatformError> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|source| PlatformError::io(path, source))?
+            .join(path)
+    };
+    let text = absolute.to_string_lossy();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        let letter = text.chars().next().unwrap_or('C');
+        return Ok(PathBuf::from(format!("{letter}:\\")));
+    }
+    Err(PlatformError::io(
+        path,
+        io::Error::new(io::ErrorKind::InvalidInput, "path has no drive letter"),
+    ))
+}
+
+fn open_handle(path: &Path, wide: &[u16]) -> Result<HANDLE, PlatformError> {
+    // SAFETY: `wide` is a NUL-terminated path.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(PlatformError::io(path, io::Error::last_os_error()));
+    }
+    Ok(handle)
+}
+
+fn close(handle: HANDLE) {
+    // SAFETY: `handle` was returned by CreateFileW and is not used again.
+    unsafe {
+        CloseHandle(handle);
+    }
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    OsStr::new(path)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+fn utf16_to_string(buf: &[u16]) -> String {
+    let end = buf.iter().position(|unit| *unit == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}

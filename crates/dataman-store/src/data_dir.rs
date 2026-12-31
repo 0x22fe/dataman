@@ -81,7 +81,21 @@ impl DataDir {
             create_private_dir(&root.join(child))?;
         }
         create_private_dir(&root.join("profiles").join("consolidate"))?;
+        refuse_network_drive(&root)?;
         Ok(Self { root })
+    }
+
+    /// Identity-based exclusion for this data folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DataDirError::Io`] when the folder identity cannot be read.
+    pub fn exclusion(&self) -> Result<dataman_platform::DataFolderExclusion, DataDirError> {
+        dataman_platform::DataFolderExclusion::capture(&dataman_platform::RealFs::new(), &self.root)
+            .map_err(|error| DataDirError::Io {
+                path: self.root.clone(),
+                source: std::io::Error::other(error.to_string()),
+            })
     }
 
     /// Folder root.
@@ -329,104 +343,24 @@ fn create_private_dir(path: &Path) -> Result<(), DataDirError> {
 }
 
 fn refuse_network_drive(path: &Path) -> Result<(), DataDirError> {
-    if is_network_drive(path) {
-        Err(DataDirError::NetworkDrive {
-            path: path.to_path_buf(),
-        })
-    } else {
-        Ok(())
-    }
-}
-
-fn is_network_drive(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if text.starts_with(r"\\") || text.starts_with("//") {
-            return true;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(fs_type) = linux_fs_type(path) {
-            return is_network_fs(&fs_type);
-        }
-    }
-    let _ = path;
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn is_network_fs(fs_type: &str) -> bool {
-    matches!(
-        fs_type,
-        "nfs"
-            | "nfs4"
-            | "cifs"
-            | "smb3"
-            | "smbfs"
-            | "ncpfs"
-            | "afs"
-            | "coda"
-            | "9p"
-            | "fuse.sshfs"
-            | "fuse.rclone"
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn linux_fs_type(path: &Path) -> Option<String> {
-    let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let absolute = if path.is_absolute() {
+    let probe = if path.exists() {
         path.to_path_buf()
     } else {
-        env::current_dir().ok()?.join(path)
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(path)
+            .to_path_buf()
     };
-    let mut best: Option<(usize, String)> = None;
-    for line in mountinfo.lines() {
-        let Some((mount_point, fs_type)) = parse_mountinfo_line(line) else {
-            continue;
-        };
-        if absolute.starts_with(&mount_point) {
-            let len = mount_point.as_os_str().len();
-            if best.as_ref().is_none_or(|(best_len, _)| len >= *best_len) {
-                best = Some((len, fs_type));
-            }
-        }
+    match dataman_platform::path_is_network(&probe) {
+        Ok(true) => Err(DataDirError::NetworkDrive {
+            path: path.to_path_buf(),
+        }),
+        Ok(false) => Ok(()),
+        Err(error) => Err(DataDirError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::other(error.to_string()),
+        }),
     }
-    best.map(|(_, fs_type)| fs_type)
-}
-
-/// Parse one `/proc/self/mountinfo` line into mount point and filesystem type.
-#[cfg(target_os = "linux")]
-fn parse_mountinfo_line(line: &str) -> Option<(PathBuf, String)> {
-    let (before, after) = line.split_once(" - ")?;
-    let mount_point = before.split_whitespace().nth(4)?;
-    let fs_type = after.split_whitespace().next()?;
-    Some((
-        PathBuf::from(unescape_mount(mount_point)),
-        fs_type.to_string(),
-    ))
-}
-
-#[cfg(target_os = "linux")]
-fn unescape_mount(value: &str) -> String {
-    let mut out = String::new();
-    let bytes = value.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' && index + 3 < bytes.len() {
-            let oct = &value[index + 1..index + 4];
-            if let Ok(code) = u8::from_str_radix(oct, 8) {
-                out.push(code as char);
-                index += 4;
-                continue;
-            }
-        }
-        out.push(bytes[index] as char);
-        index += 1;
-    }
-    out
 }
 
 fn safe_json_name(name: &str) -> Result<String, StoreError> {

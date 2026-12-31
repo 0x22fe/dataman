@@ -35,7 +35,28 @@ impl Cli {
     ///
     /// Returns an error message when a later front end fails to start.
     pub fn run(&self) -> Result<(), String> {
-        let data_dir = DataDir::open().ok();
+        let data_dir = match DataDir::open() {
+            Ok(dir) => Some(dir),
+            Err(error) => {
+                let language = resolve_language(LanguageChoice {
+                    flag: self.lang.as_deref(),
+                    config: dataman_model::UiLanguage::Auto,
+                    system: None,
+                });
+                if let Ok(locale) = Locale::load(language) {
+                    if matches!(error, dataman_store::DataDirError::NetworkDrive { .. }) {
+                        eprintln!("{}", locale.text("error-network-data-folder"));
+                    } else {
+                        eprintln!(
+                            "{}",
+                            locale
+                                .text_args("error-data-folder", &[("message", error.to_string())])
+                        );
+                    }
+                }
+                None
+            }
+        };
         let config_language = data_dir
             .as_ref()
             .and_then(|dir| match dir.load_config() {
@@ -59,6 +80,9 @@ impl Cli {
                     let journal = store.journal_health();
                     if journal.changes_blocked {
                         eprintln!("{}", locale.text("error-journal-damaged"));
+                    }
+                    if store.disk_comparison().is_some() {
+                        eprintln!("{}", locale.text("error-journal-compared"));
                     }
                 }
                 Err(error) => {

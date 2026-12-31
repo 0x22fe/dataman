@@ -610,7 +610,7 @@ Every file has a `schema_version` and a published JSON Schema.
     "units": { "always": [], "never": [] }
   },
   "removal": { "default": "trash" },
-  "history": { "detail_days": 365, "detail_max_bytes": 2147483648, "read_only_days": 90 },
+  "history": { "detail_days": 365, "detail_max_bytes": 2147483648, "read_only_days": 90, "read_only_max_rows": 10000 },
   "logs": { "level": "info", "max_days": 30, "max_total_bytes": 209715200 },
   "secrets": { "auto_lock_minutes": 15 },
   "ffmpeg": { "path": null, "suggest": true },

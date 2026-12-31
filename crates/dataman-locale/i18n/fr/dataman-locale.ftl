@@ -23,7 +23,9 @@ error-data-folder = Impossible d'ouvrir le dossier de données de dataman : { $m
 error-config = Le fichier de configuration est endommagé : { $message }
 error-catalog-damaged = Le catalogue est endommagé. Une nouvelle analyse le reconstruira. Vos fichiers ne sont pas en danger.
 error-journal-damaged = La base d'historique est endommagée. Le fichier endommagé a été conservé. Les modifications de fichiers sont arrêtées jusqu'à ce que l'historique restauré soit comparé au disque.
+error-journal-compared = L'historique restauré a été comparé au disque. Les modifications de fichiers restent arrêtées jusqu'à la fin de la récupération.
 error-journal-unreadable = Impossible d'ouvrir la base d'historique : { $message }
+error-network-data-folder = Le dossier de données ne peut pas se trouver sur un lecteur réseau.
 store-ready = Les bases du catalogue et de l'historique sont ouvertes.
 
 logs-path = Les journaux sont enregistrés dans { $path }
