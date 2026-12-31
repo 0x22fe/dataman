@@ -16,8 +16,25 @@ pub fn run() -> Result<(), String> {
     let root = snapshot::repo_root()?;
     install_hooks(&root)?;
     install_nextest(&root)?;
+    fetch_dependencies(&root)?;
     println!("Setup complete. Git will run .githooks/pre-commit on every commit.");
     Ok(())
+}
+
+/// Download workspace crates so the offline commit hook can run later.
+///
+/// The hook itself stays offline. This fetch is the one network step a clean
+/// checkout needs before the first commit.
+fn fetch_dependencies(root: &Path) -> Result<(), String> {
+    println!("Fetching workspace dependencies for the offline commit hook...");
+    process::run_inherited(
+        root,
+        "cargo",
+        &["fetch", "--locked"],
+        Instant::now() + Duration::from_secs(5 * 60),
+        &[],
+    )
+    .map_err(|error| format!("failed to fetch workspace dependencies: {error}"))
 }
 
 fn install_hooks(root: &Path) -> Result<(), String> {

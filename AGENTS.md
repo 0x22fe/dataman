@@ -14,7 +14,7 @@ When the code changes, always update `ARCHITECTURE.md` in the same change. CI fa
 cargo xtask setup
 ```
 
-This points Git at `.githooks/` and installs the pinned test runner. Run it once per clone, on every OS.
+This points Git at `.githooks/`, installs the pinned test runner, and fetches workspace crates so the offline commit hook can run. Run it once per clone, on every OS.
 
 ## Checks
 

@@ -21,7 +21,7 @@ fn committed_schemas_match_generated_documents() {
         let committed = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("missing published schema {}: {error}", path.display()));
         assert_eq!(
-            committed,
+            committed.replace("\r\n", "\n"),
             published_schema(kind),
             "schemas/{} is stale",
             kind.file_name()

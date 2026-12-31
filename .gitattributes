@@ -1,0 +1,2 @@
+# Keep published schemas and source files on LF so Windows checkouts match CI.
+* text=auto eol=lf
