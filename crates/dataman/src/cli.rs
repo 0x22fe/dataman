@@ -978,10 +978,11 @@ fn commit_from_cli(
         app_version: version,
     };
     let control = CommitControl::new();
+    let fs = Arc::new(process_fs());
     let result = if resume {
-        resume_plan(store, Arc::new(RealFs::new()), request, &control)
+        resume_plan(store, fs, request, &control)
     } else {
-        commit_plan(store, Arc::new(RealFs::new()), request, &control)
+        commit_plan(store, fs, request, &control)
     };
     match result {
         Ok(report) => {
@@ -1322,6 +1323,17 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
                 ]
             )
         );
+    }
+}
+
+/// File system for commit and resume.
+///
+/// `DATAMAN_TEST_TRASH` sends trash into that folder so crash tests do not share
+/// the Windows Recycle Bin. Normal runs use the operating-system trash.
+fn process_fs() -> RealFs {
+    match std::env::var_os("DATAMAN_TEST_TRASH") {
+        Some(root) if !root.is_empty() => RealFs::with_trash_root(PathBuf::from(root)),
+        _ => RealFs::new(),
     }
 }
 

@@ -36,6 +36,15 @@ fn with_data_home(command: &mut Command, home: &PathBuf) {
     command.env("LOCALAPPDATA", home);
 }
 
+/// Isolate data and trash for one crash-test run.
+///
+/// Linux and macOS trash already follow `HOME`. Windows Recycle Bin does not,
+/// so crash tests set `DATAMAN_TEST_TRASH` to a folder under this home.
+fn with_crash_home(command: &mut Command, home: &PathBuf) {
+    with_data_home(command, home);
+    command.env("DATAMAN_TEST_TRASH", home.join("trash"));
+}
+
 /// Data folder the child process will open for this isolated home.
 ///
 /// Linux uses `$XDG_DATA_HOME/dataman`. macOS uses
@@ -428,6 +437,77 @@ fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
 }
 
 #[test]
+fn plan_commit_honours_an_isolated_trash_folder() {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let trash_me = tree.join("trash-me.txt");
+    fs::write(&trash_me, b"trash-me").unwrap();
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![dataman_engine::PlanChangeDraft {
+                group: None,
+                depends_on_sequence: None,
+                kind: dataman_model::ChangeKind::MoveToTrash,
+                old_path: Some(trash_me.clone()),
+                new_path: None,
+                keeper_path: None,
+            }],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+
+    let trash = home.join("trash");
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &shown.id,
+            "--approve-digest",
+            &approved.digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("plan commit trash");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!trash_me.exists());
+    let files = trash.join("files");
+    let moved: Vec<_> = fs::read_dir(&files)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(moved.len(), 1, "isolated trash files: {moved:?}");
+    assert_eq!(fs::read(&moved[0]).unwrap(), b"trash-me");
+}
+
+#[test]
 fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let expected = uninterrupted_kind_tree();
     let steps = count_crash_steps();
@@ -435,10 +515,13 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let expected = Arc::new(expected);
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
+    // Each step waits on two `dataman` processes, so extra workers still help
+    // when the machine has fewer cores.
     let workers = thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
-        .clamp(2, 8);
+        .saturating_mul(2)
+        .clamp(4, 16);
     thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -463,7 +546,7 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
     }
     let (home, id, digest, tree) = prepare_kind_plan();
     let mut commit = dataman();
-    with_data_home(&mut commit, &home);
+    with_crash_home(&mut commit, &home);
     let output = commit
         .env("DATAMAN_TEST_CRASH", (steps + 1).to_string())
         .args([
@@ -489,7 +572,7 @@ fn count_crash_steps() -> usize {
     let (home, id, digest, _tree) = prepare_kind_plan();
     let report = home.join("crash-steps.txt");
     let mut commit = dataman();
-    with_data_home(&mut commit, &home);
+    with_crash_home(&mut commit, &home);
     let output = commit
         .env("DATAMAN_TEST_CRASH_REPORT", &report)
         .args([
@@ -520,7 +603,7 @@ fn kill_resume_and_compare(
 ) -> Result<(), String> {
     let (home, id, digest, tree) = prepare_kind_plan();
     let mut commit = dataman();
-    with_data_home(&mut commit, &home);
+    with_crash_home(&mut commit, &home);
     let output = commit
         .env("DATAMAN_TEST_CRASH", step.to_string())
         .args([
@@ -556,7 +639,7 @@ fn kill_resume_and_compare(
 fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
     let (home, id, digest, tree) = prepare_kind_plan();
     let mut commit = dataman();
-    with_data_home(&mut commit, &home);
+    with_crash_home(&mut commit, &home);
     let output = commit
         .args([
             "plan",
@@ -708,7 +791,7 @@ fn resume_killed_plan(
     expected: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     let mut resume = dataman();
-    with_data_home(&mut resume, home);
+    with_crash_home(&mut resume, home);
     let output = resume
         .args([
             "plan",

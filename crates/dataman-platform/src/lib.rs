@@ -56,6 +56,9 @@ pub fn abort_process() -> ! {
 /// True when `pid` still names a live process.
 #[must_use]
 pub fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     #[cfg(windows)]
     {
         sys::windows::pid_is_alive(pid)
