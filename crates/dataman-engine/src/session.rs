@@ -18,6 +18,10 @@ use crate::devices::{DeviceReport, list_devices};
 use crate::error::EngineError;
 use crate::history::{HistoryListReport, HistoryListRequest, list_history};
 use crate::home::{HomeSummary, home_summary};
+use crate::plan::{
+    PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, approve_plan, list_plans,
+    show_plan,
+};
 use crate::stats::{StatsReport, StatsRequest, run_stats};
 
 /// Bound on the UI-to-engine command queue.
@@ -58,6 +62,18 @@ pub enum SessionCommand {
     LoadStats,
     /// Load read-only history.
     LoadHistory,
+    /// Load saved plans.
+    LoadPlans,
+    /// Show one saved plan.
+    ShowPlan {
+        /// Plan id.
+        id: String,
+    },
+    /// Approve a saved plan.
+    ApprovePlan {
+        /// Plan id.
+        id: String,
+    },
     /// Stop the session. Hung reads are left behind.
     Shutdown,
 }
@@ -77,6 +93,10 @@ pub struct SessionSnapshot {
     pub stats: Option<StatsReport>,
     /// Last history list.
     pub history: Option<HistoryListReport>,
+    /// Last plan list.
+    pub plans: Option<PlanListReport>,
+    /// Last plan detail.
+    pub plan: Option<PlanShowReport>,
     /// Last error text.
     pub error: Option<String>,
     /// True while a command is running.
@@ -337,7 +357,71 @@ fn session_loop(
                 }
                 set_busy(&shared, false);
             }
+            SessionCommand::LoadPlans => {
+                set_busy(&shared, true);
+                match list_plans(
+                    &store,
+                    PlanListRequest {
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(plans) => {
+                        let first = plans.plans.first().map(|line| line.id.clone());
+                        update(&shared, |snapshot| {
+                            snapshot.plans = Some(plans);
+                            snapshot.error = None;
+                        });
+                        if let Some(id) = first {
+                            load_plan_detail(&store, &shared, &app_version, &id);
+                        } else {
+                            update(&shared, |snapshot| snapshot.plan = None);
+                        }
+                    }
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::ShowPlan { id } => {
+                set_busy(&shared, true);
+                load_plan_detail(&store, &shared, &app_version, &id);
+                set_busy(&shared, false);
+            }
+            SessionCommand::ApprovePlan { id } => {
+                set_busy(&shared, true);
+                match approve_plan(
+                    &store,
+                    Some(&id),
+                    dataman_model::ApprovalChannel::Tui,
+                    OperationSource::Tui,
+                    &app_version,
+                ) {
+                    Ok(_) => {
+                        load_plan_detail(&store, &shared, &app_version, &id);
+                    }
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
         }
+    }
+}
+
+fn load_plan_detail(store: &Store, shared: &Shared, app_version: &str, id: &str) {
+    match show_plan(
+        store,
+        PlanShowRequest {
+            id: Some(id.to_string()),
+            source: OperationSource::Tui,
+            app_version: app_version.to_string(),
+            record: true,
+        },
+    ) {
+        Ok(plan) => update(shared, |snapshot| {
+            snapshot.plan = Some(plan);
+            snapshot.error = None;
+        }),
+        Err(error) => set_error(shared, error),
     }
 }
 

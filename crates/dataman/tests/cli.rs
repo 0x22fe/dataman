@@ -78,6 +78,7 @@ fn help_flag_succeeds_in_english() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Usage:"));
     assert!(stdout.contains("--version"));
+    assert!(stdout.contains("plan"));
 }
 
 #[test]
@@ -317,6 +318,105 @@ fn stats_find_and_history_run_from_the_cli() {
         .output()
         .expect("history prune");
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn plan_list_is_empty_on_a_fresh_journal() {
+    let home = isolated_data_home();
+    let mut command = dataman();
+    with_data_home(&mut command, &home);
+    let output = command.args(["plan", "list"]).output().expect("plan list");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("No plans"), "{stdout}");
+}
+
+#[test]
+fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
+    let home = isolated_data_home();
+    let mut list = dataman();
+    with_data_home(&mut list, &home);
+    let _ = list.args(["plan", "list"]).output().expect("plan list");
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let from = tree.join("old.txt");
+    let to = tree.join("new.txt");
+    fs::write(&from, b"cli-plan").unwrap();
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![dataman_engine::PlanChangeDraft {
+                group: None,
+                depends_on_sequence: None,
+                kind: dataman_model::ChangeKind::Rename,
+                old_path: Some(from.clone()),
+                new_path: Some(to.clone()),
+                keeper_path: None,
+            }],
+            allow_application: false,
+            watch_folders: true,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    drop(store);
+
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .args(["plan", "commit", &shown.id])
+        .output()
+        .expect("plan commit");
+    assert_eq!(output.status.code(), Some(5));
+    assert!(from.exists());
+    assert!(!to.exists());
+
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    let output = approve
+        .args(["--json", "plan", "approve", &shown.id])
+        .output()
+        .expect("plan approve");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let approved: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let digest = approved["digest"].as_str().unwrap();
+
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &shown.id,
+            "--approve-digest",
+            digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("plan commit digest");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!from.exists());
+    assert_eq!(fs::read(&to).unwrap(), b"cli-plan");
 }
 
 #[test]

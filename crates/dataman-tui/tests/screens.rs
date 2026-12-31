@@ -38,6 +38,7 @@ fn host() -> IdleHost {
                 unfinished_wizard: false,
                 wizard_step: None,
                 wizard_answers: None,
+                unfinished_plans: Vec::new(),
             }),
             progress: UiProgress {
                 stage: "analyzing".to_string(),
@@ -99,6 +100,7 @@ fn screens_fit_eighty_by_twenty_four_in_three_languages() {
             Screen::Progress,
             Screen::Stats,
             Screen::History,
+            Screen::Plan,
             Screen::Help,
             Screen::Unavailable,
             Screen::Resume,
@@ -189,6 +191,7 @@ fn resume_restores_saved_wizard_answers() {
                     "{\"folder\":\"/tmp/docs\",\"exclude_network\":false,\"metadata_only\":true,\"archives\":\"user\",\"include_system\":false,\"include_application\":true}"
                         .to_string(),
                 ),
+                unfinished_plans: Vec::new(),
             }),
             ..UiSnapshot::default()
         },

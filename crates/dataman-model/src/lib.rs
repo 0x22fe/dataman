@@ -19,11 +19,11 @@ mod secrets;
 mod wtf8;
 
 pub use codes::{
-    AnalysisState, Approval, ArchiveEncryption, ArchiveFormat, ArchiveStatus, ChangeKind,
-    ChangeState, ClashStyle, DeviceCapability, DeviceClass, EntryKind, FileClass, IssueCode,
-    McpAccess, OperationCommand, OperationSource, OperationStatus, Origin, PlanKind, PlanState,
-    Presence, RawHashStatus, ScanState, Sensitivity, SimilarityAlgorithm, SuggestionSource,
-    TypeHashStatus, UndoReason, UndoState, WatchBackend, WatchCoverage,
+    AnalysisState, Approval, ApprovalChannel, ArchiveEncryption, ArchiveFormat, ArchiveStatus,
+    ChangeKind, ChangeState, ClashStyle, DeviceCapability, DeviceClass, EntryKind, FileClass,
+    IssueCode, McpAccess, OperationCommand, OperationSource, OperationStatus, Origin, PlanKind,
+    PlanState, Presence, RawHashStatus, ScanState, Sensitivity, SimilarityAlgorithm,
+    SuggestionSource, TypeHashStatus, UndoReason, UndoState, WatchBackend, WatchCoverage,
 };
 pub use config::{
     ArchiveLimits, CatalogConfig, Config, DedupeConfig, FfmpegConfig, HistoryConfig, LiveConfig,

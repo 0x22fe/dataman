@@ -9,6 +9,11 @@ use dataman_model::{
     Approval, ChangeKind, ChangeState, McpAccess, OperationCommand, OperationSource,
     OperationStatus, PlanKind, PlanState, StoredPath, UndoState,
 };
+
+use crate::journal_plan::{
+    self, ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeStart,
+    PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::StoreError;
@@ -287,6 +292,59 @@ enum JournalMsg {
         command: i64,
         reply: mpsc::Sender<Result<(), StoreError>>,
     },
+    UpdatePlanState {
+        id: [u8; 16],
+        state: PlanState,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    BumpPlanRevision {
+        id: [u8; 16],
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    InsertPlanGroup {
+        group: PlanGroupInsert,
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    InsertFileChangeDraft {
+        change: FileChangeDraft,
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    MarkChangeStarted {
+        start: FileChangeStart,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    MarkChangeFinished {
+        done: FileChangeDone,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    SetChangeApproval {
+        id: i64,
+        approval: Approval,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    InsertApproval {
+        approval: ApprovalInsert,
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    MarkApprovalUsed {
+        id: i64,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    CancelApprovals {
+        plan_id: [u8; 16],
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    UpsertVolume {
+        stable_key: String,
+        label: Option<String>,
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    InsertStage {
+        plan_id: [u8; 16],
+        volume_id: i64,
+        path: StoredPath,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
     Shutdown,
 }
 
@@ -561,6 +619,160 @@ impl JournalDb {
                 command,
                 reply: reply_tx,
             })
+            .map_err(|_| StoreError::WriterStopped)?;
+        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+    }
+
+    /// Update a plan's state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn update_plan_state(&self, id: [u8; 16], state: PlanState) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::UpdatePlanState { id, state, reply })
+    }
+
+    /// Bump a plan revision after an edit and mark unused approvals used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn bump_plan_revision(&self, id: [u8; 16]) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.cancel_approvals(id)?;
+        self.plan_call(|reply| JournalMsg::BumpPlanRevision { id, reply })
+    }
+
+    /// Insert a plan group.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn insert_plan_group(&self, group: PlanGroupInsert) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::InsertPlanGroup { group, reply })
+    }
+
+    /// Insert a fully described file change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn insert_file_change_draft(&self, change: FileChangeDraft) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::InsertFileChangeDraft { change, reply })
+    }
+
+    /// Save old state and mark a change started. The journal is flushed first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn mark_change_started(&self, start: FileChangeStart) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::MarkChangeStarted { start, reply })
+    }
+
+    /// Save new state and mark a change finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn mark_change_finished(&self, done: FileChangeDone) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::MarkChangeFinished { done, reply })
+    }
+
+    /// Set one change's approval flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn set_change_approval(&self, id: i64, approval: Approval) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::SetChangeApproval {
+            id,
+            approval,
+            reply,
+        })
+    }
+
+    /// Store an approval of the exact plan digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn insert_approval(&self, approval: ApprovalInsert) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::InsertApproval { approval, reply })
+    }
+
+    /// Mark an approval as used by a commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn mark_approval_used(&self, id: i64) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::MarkApprovalUsed { id, reply })
+    }
+
+    /// Cancel unused approvals for a plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn cancel_approvals(&self, plan_id: [u8; 16]) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::CancelApprovals { plan_id, reply })
+    }
+
+    /// Insert or update a volume row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn upsert_volume(
+        &self,
+        stable_key: String,
+        label: Option<String>,
+    ) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::UpsertVolume {
+            stable_key,
+            label,
+            reply,
+        })
+    }
+
+    /// Record a staging folder so it is never forgotten.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn insert_stage(
+        &self,
+        plan_id: [u8; 16],
+        volume_id: i64,
+        path: StoredPath,
+    ) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::InsertStage {
+            plan_id,
+            volume_id,
+            path,
+            reply,
+        })
+    }
+
+    fn plan_call<T>(
+        &self,
+        build: impl FnOnce(mpsc::Sender<Result<T, StoreError>>) -> JournalMsg,
+    ) -> Result<T, StoreError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.writer
+            .send(build(reply_tx))
             .map_err(|_| StoreError::WriterStopped)?;
         reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
     }
@@ -882,6 +1094,69 @@ impl JournalReader {
             .map_err(|error| db_error(&self.path, error))
     }
 
+    /// Load one plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn plan(&self, id: &[u8; 16]) -> Result<Option<PlanRow>, StoreError> {
+        journal_plan::load_plan(&self.connection, &self.path, id)
+    }
+
+    /// Every plan, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn list_plans(&self) -> Result<Vec<PlanRow>, StoreError> {
+        journal_plan::list_plans(&self.connection, &self.path)
+    }
+
+    /// Plans that still need review, commit or recovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn unfinished_plans(&self) -> Result<Vec<PlanRow>, StoreError> {
+        journal_plan::unfinished_plans(&self.connection, &self.path)
+    }
+
+    /// Groups for one plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn plan_groups(&self, plan_id: &[u8; 16]) -> Result<Vec<PlanGroupRow>, StoreError> {
+        journal_plan::plan_groups(&self.connection, &self.path, plan_id)
+    }
+
+    /// File changes for one plan, in sequence order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn plan_file_changes(&self, plan_id: &[u8; 16]) -> Result<Vec<PlanFileChange>, StoreError> {
+        journal_plan::plan_file_changes(&self.connection, &self.path, plan_id)
+    }
+
+    /// Started or needs-attention changes for crash recovery.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn open_file_changes(&self, plan_id: &[u8; 16]) -> Result<Vec<PlanFileChange>, StoreError> {
+        journal_plan::open_file_changes(&self.connection, &self.path, plan_id)
+    }
+
+    /// Latest approval for a plan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn latest_approval(&self, plan_id: &[u8; 16]) -> Result<Option<ApprovalRow>, StoreError> {
+        journal_plan::latest_approval(&self.connection, &self.path, plan_id)
+    }
+
     /// Every file-change row, for a disk comparison after journal restore.
     ///
     /// # Errors
@@ -1133,6 +1408,88 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
             }
             JournalMsg::ClearWizard { command, reply } => {
                 let _ = reply.send(clear_wizard_row(&connection, &path, command));
+            }
+            JournalMsg::UpdatePlanState { id, state, reply } => {
+                let _ = reply.send(journal_plan::update_plan_state(
+                    &connection,
+                    &path,
+                    &id,
+                    state,
+                ));
+            }
+            JournalMsg::BumpPlanRevision { id, reply } => {
+                let _ = reply.send(journal_plan::bump_plan_revision(&connection, &path, &id));
+            }
+            JournalMsg::InsertPlanGroup { group, reply } => {
+                let _ = reply.send(journal_plan::insert_plan_group(&connection, &path, &group));
+            }
+            JournalMsg::InsertFileChangeDraft { change, reply } => {
+                let _ = reply.send(journal_plan::insert_file_change_draft(
+                    &connection,
+                    &path,
+                    &change,
+                ));
+            }
+            JournalMsg::MarkChangeStarted { start, reply } => {
+                let _ = reply.send(journal_plan::mark_change_started(
+                    &connection,
+                    &path,
+                    &start,
+                ));
+            }
+            JournalMsg::MarkChangeFinished { done, reply } => {
+                let result = journal_plan::mark_change_finished(&connection, &path, &done);
+                if result.is_ok() && done.state == ChangeState::Done {
+                    let _ = backup_journal(&connection, &backups_dir);
+                }
+                let _ = reply.send(result);
+            }
+            JournalMsg::SetChangeApproval {
+                id,
+                approval,
+                reply,
+            } => {
+                let _ = reply.send(journal_plan::set_change_approval(
+                    &connection,
+                    &path,
+                    id,
+                    approval,
+                ));
+            }
+            JournalMsg::InsertApproval { approval, reply } => {
+                let _ = reply.send(journal_plan::insert_approval(&connection, &path, &approval));
+            }
+            JournalMsg::MarkApprovalUsed { id, reply } => {
+                let _ = reply.send(journal_plan::mark_approval_used(&connection, &path, id));
+            }
+            JournalMsg::CancelApprovals { plan_id, reply } => {
+                let _ = reply.send(journal_plan::cancel_approvals(&connection, &path, &plan_id));
+            }
+            JournalMsg::UpsertVolume {
+                stable_key,
+                label,
+                reply,
+            } => {
+                let _ = reply.send(journal_plan::upsert_volume(
+                    &connection,
+                    &path,
+                    &stable_key,
+                    label.as_deref(),
+                ));
+            }
+            JournalMsg::InsertStage {
+                plan_id,
+                volume_id,
+                path: stage_path,
+                reply,
+            } => {
+                let _ = reply.send(journal_plan::insert_stage(
+                    &connection,
+                    &path,
+                    &plan_id,
+                    volume_id,
+                    &stage_path,
+                ));
             }
             JournalMsg::Shutdown => break,
         }

@@ -23,6 +23,7 @@ mod recycle_info;
 mod sys;
 mod timeout;
 mod trash;
+mod watch;
 
 pub use compare::{
     ChangeObservation, DiskComparison, PathObservation, RecordedPath, compare_recorded_change,
@@ -38,5 +39,6 @@ pub use meta::{DirEntry, FileKind, FileMeta, TrashReceipt};
 pub use reader::{FileReader, OsFileReader, WrappedReader};
 pub use real::{RealFs, path_is_network};
 pub use timeout::{DEVICE_QUERY_TIMEOUT, with_timeout};
+pub use watch::{FolderWatch, WatchEvent, WatchPoll};
 
 pub use dataman_model;

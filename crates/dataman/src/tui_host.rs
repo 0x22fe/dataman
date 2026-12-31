@@ -10,8 +10,8 @@ use dataman_model::{DeviceClass, OperationSource, RecurseArchives};
 use dataman_platform::FileSystem;
 use dataman_store::Store;
 use dataman_tui::{
-    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiProgress,
-    UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiPlanLine,
+    UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
 };
 use dataman_worker::StuckChoice;
 
@@ -86,6 +86,9 @@ fn map_command(command: UiCommand) -> SessionCommand {
         },
         UiCommand::LoadStats => SessionCommand::LoadStats,
         UiCommand::LoadHistory => SessionCommand::LoadHistory,
+        UiCommand::LoadPlans => SessionCommand::LoadPlans,
+        UiCommand::ApprovePlan { id } => SessionCommand::ApprovePlan { id },
+        UiCommand::ShowPlan { id } => SessionCommand::ShowPlan { id },
     }
 }
 
@@ -133,6 +136,7 @@ fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
             unfinished_wizard: home.unfinished_wizard,
             wizard_step: home.wizard_step,
             wizard_answers: home.wizard_answers,
+            unfinished_plans: home.unfinished_plans,
         }),
         devices: snapshot
             .devices
@@ -221,5 +225,39 @@ fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
         error: snapshot.error,
         busy: snapshot.busy,
         catalog_running: snapshot.catalog_running,
+        plans: snapshot
+            .plans
+            .map(|report| {
+                report
+                    .plans
+                    .into_iter()
+                    .map(|line| UiPlanLine {
+                        id: line.id,
+                        kind: line.kind,
+                        state: line.state,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        plan: snapshot.plan.map(|plan| UiPlanShow {
+            id: plan.id,
+            kind: plan.kind,
+            state: plan.state,
+            digest: plan.digest,
+            approved: plan.approved,
+            changes: plan
+                .changes
+                .into_iter()
+                .map(|change| {
+                    format!(
+                        "{} {} {} -> {}",
+                        change.sequence,
+                        change.kind,
+                        change.old_path.unwrap_or_default(),
+                        change.new_path.unwrap_or_default()
+                    )
+                })
+                .collect(),
+        }),
     }
 }

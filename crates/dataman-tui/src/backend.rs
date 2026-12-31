@@ -74,6 +74,18 @@ pub enum UiCommand {
     LoadStats,
     /// Load history.
     LoadHistory,
+    /// Load saved plans.
+    LoadPlans,
+    /// Approve the selected plan.
+    ApprovePlan {
+        /// Plan id.
+        id: String,
+    },
+    /// Show one saved plan.
+    ShowPlan {
+        /// Plan id.
+        id: String,
+    },
 }
 
 /// Home summary drawn by the TUI.
@@ -89,6 +101,8 @@ pub struct UiHome {
     pub wizard_step: Option<i64>,
     /// Saved wizard answers JSON.
     pub wizard_answers: Option<String>,
+    /// Unfinished plan ids.
+    pub unfinished_plans: Vec<String>,
 }
 
 /// One device line.
@@ -218,6 +232,38 @@ pub struct UiSnapshot {
     pub busy: bool,
     /// Catalog is running.
     pub catalog_running: bool,
+    /// Saved plans.
+    pub plans: Vec<UiPlanLine>,
+    /// Selected plan detail.
+    pub plan: Option<UiPlanShow>,
+}
+
+/// One plan in the TUI list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPlanLine {
+    /// Hex id.
+    pub id: String,
+    /// Kind.
+    pub kind: String,
+    /// State.
+    pub state: String,
+}
+
+/// Plan detail for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiPlanShow {
+    /// Hex id.
+    pub id: String,
+    /// Kind.
+    pub kind: String,
+    /// State.
+    pub state: String,
+    /// Digest.
+    pub digest: String,
+    /// Approved.
+    pub approved: bool,
+    /// Change lines.
+    pub changes: Vec<String>,
 }
 
 /// Host that the TUI polls. Implementations must not block the caller.

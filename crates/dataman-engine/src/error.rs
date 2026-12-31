@@ -68,6 +68,53 @@ pub enum EngineError {
     /// History prune is not in this revision.
     #[error("history prune is not available yet")]
     PruneUnavailable,
+    /// Another commit is already running.
+    #[error("another commit is already running")]
+    CommitBusy,
+    /// The plan id is not in the journal.
+    #[error("there is no plan {id}")]
+    PlanMissing {
+        /// Requested plan id.
+        id: String,
+    },
+    /// The plan cannot be changed in its current state.
+    #[error("plan {id} is {state}")]
+    PlanState {
+        /// Plan id.
+        id: String,
+        /// Current state name.
+        state: String,
+    },
+    /// Commit needs a matching approval.
+    #[error("plan {id} needs approval")]
+    NeedsApproval {
+        /// Plan id.
+        id: String,
+    },
+    /// The supplied digest does not match the plan.
+    #[error("approval digest does not match the plan")]
+    DigestMismatch,
+    /// Recovery found a change that matches no recovery row.
+    #[error("plan {id} needs attention")]
+    NeedsAttention {
+        /// Plan id.
+        id: String,
+    },
+    /// Journal writes are blocked.
+    #[error("file changes are stopped until the journal is recovered")]
+    ChangesBlocked,
+    /// A safety rule refused the change.
+    #[error("{message}")]
+    Safety {
+        /// Why the change was refused.
+        message: String,
+    },
+    /// Tests stop a commit at a chosen step.
+    #[error("commit stopped at a test crash point")]
+    SimulatedCrash,
+    /// The commit was paused.
+    #[error("commit paused")]
+    Paused,
     /// I/O outside the store.
     #[error("{path}: {source}")]
     Io {
@@ -84,8 +131,10 @@ impl EngineError {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Interrupted => 130,
+            Self::Interrupted | Self::Paused => 130,
             Self::BadSize { .. } | Self::BadDate { .. } | Self::BadCommand { .. } => 2,
+            Self::NeedsApproval { .. } | Self::DigestMismatch => 5,
+            Self::NeedsAttention { .. } => 4,
             _ => 1,
         }
     }

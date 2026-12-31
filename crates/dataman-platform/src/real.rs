@@ -237,6 +237,44 @@ impl FileSystem for RealFs {
             }
         })
     }
+
+    fn copy_noreplace(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        let meta = self.metadata(from)?;
+        if meta.kind != FileKind::File {
+            return Err(PlatformError::io(
+                from,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "only a regular file can be copied",
+                ),
+            ));
+        }
+        if meta.cloud_placeholder {
+            return Err(PlatformError::CloudPlaceholder {
+                path: from.to_path_buf(),
+            });
+        }
+        if self.metadata(to).is_ok() {
+            return Err(PlatformError::AlreadyExists {
+                path: to.to_path_buf(),
+            });
+        }
+        let mut reader = self.open_read(from)?;
+        let mut bytes = Vec::new();
+        let mut buf = vec![0_u8; 1024 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        self.write_new(to, &bytes)?;
+        if let Some(parent) = to.parent() {
+            let _ = self.sync_dir(parent);
+        }
+        Ok(())
+    }
 }
 
 /// True when `path` lives on a network mount, including mapped Windows drives

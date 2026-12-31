@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find` and read-only `history` commands, and the TUI shell. Deduplicate, organize and the other changing commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find`, read-only `history` and `plan` commands, the plan engine, and the TUI shell. Deduplicate, organize and the other changing commands land in later pull requests.
 
 ## Install
 
@@ -35,7 +35,7 @@ dataman devices
 
 `dataman catalog` lists names and metadata, then reads file contents once. Unchanged files are skipped on the next run. A killed scan continues with `dataman catalog --resume`. Online-only cloud files are recorded from metadata and are never downloaded. `--archives` defaults to off. `--live` is not available yet. `--metadata-only` records names without reading contents. `--json` writes English JSON.
 
-With no arguments, `dataman` opens the TUI when it is started from a terminal. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats and History. Deduplicate, Organize and Consolidate are shown as unavailable. The catalog wizard collects folders and options, then runs the same catalog as the command. Progress shows files, bytes, speed, time left, the current file, waiting devices and errors, with pause.
+With no arguments, `dataman` opens the TUI when it is started from a terminal. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats, History and Plans. Deduplicate, Organize and Consolidate are shown as unavailable. Plans lists saved plans and can approve one. The catalog wizard collects folders and options, then runs the same catalog as the command. Progress shows files, bytes, speed, time left, the current file, waiting devices and errors, with pause.
 
 ```text
 dataman
@@ -55,7 +55,20 @@ dataman history show 1
 
 `stats` reads the catalog and reports counts, sizes, space really used, breakdowns, largest files and folders, coverage and errors. Duplicate savings come from hashes already stored. Compression savings are an estimate. `find` searches cataloged names. `history` lists changing operations; `--all` includes catalog, stats, find and other read-only runs. `history undo` and `history prune` are not available yet.
 
-The TUI home screen also opens Stats and History. Later pull requests add `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
+```text
+dataman plan list
+dataman plan show ID
+dataman plan approve ID
+dataman plan commit ID
+dataman plan commit ID --approve-digest DIGEST
+dataman plan pause ID
+dataman plan resume ID
+dataman plan abandon ID
+```
+
+A plan is a saved list of file changes. `plan edit` can reject or reopen a change; any edit cancels approval. `plan approve` stores a digest of the exact plan. `plan commit` asks for confirmation on a terminal. Scripts pass `--approve-digest`. `--no-watch` turns off folder watching for that run. The engine never overwrites a file. After a crash, `plan resume` checks the disk and continues.
+
+The TUI home screen also opens Stats, History and Plans. Later pull requests add `deduplicate`, `organize` and `consolidate`. Those commands will only create a plan. You review it, approve it, then commit it.
 
 ## History and undo
 

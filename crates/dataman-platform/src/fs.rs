@@ -143,4 +143,61 @@ pub trait FileSystem: Send + Sync {
     ///
     /// Returns [`PlatformError`] when the path cannot be resolved to a mount.
     fn device_for_path(&self, path: &Path) -> Result<DeviceInfo, PlatformError>;
+
+    /// Copy a regular file to `to`. Fails if `to` already exists. Never follows
+    /// a symlink at `from`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::AlreadyExists`] when `to` is taken.
+    fn copy_noreplace(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        let meta = self.metadata(from)?;
+        if meta.kind != crate::meta::FileKind::File {
+            return Err(PlatformError::io(
+                from,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "only a regular file can be copied",
+                ),
+            ));
+        }
+        if meta.cloud_placeholder {
+            return Err(PlatformError::CloudPlaceholder {
+                path: from.to_path_buf(),
+            });
+        }
+        match self.metadata(to) {
+            Ok(_) => {
+                return Err(PlatformError::AlreadyExists {
+                    path: to.to_path_buf(),
+                });
+            }
+            Err(error) if error.io_kind() == Some(std::io::ErrorKind::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        let mut reader = self.open_read(from)?;
+        let mut bytes = Vec::new();
+        let mut buf = vec![0_u8; 1024 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        self.write_new(to, &bytes)?;
+        if let Some(parent) = to.parent() {
+            let _ = self.sync_dir(parent);
+        }
+        Ok(())
+    }
+
+    /// Free bytes on the volume that holds `path`, when the OS reports them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError`] when the volume cannot be queried.
+    fn free_bytes(&self, path: &Path) -> Result<Option<u64>, PlatformError> {
+        Ok(self.device_for_path(path)?.free_bytes)
+    }
 }

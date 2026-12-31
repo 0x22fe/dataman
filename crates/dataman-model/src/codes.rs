@@ -503,6 +503,20 @@ code_enum! {
 }
 
 code_enum! {
+    /// Channel stored in `approval.channel`.
+    ApprovalChannel {
+        /// Approved in the TUI.
+        Tui = 0,
+        /// Approved in the CLI.
+        Cli = 1,
+        /// Approved through an MCP confirmation prompt.
+        McpConfirmation = 2,
+        /// Approved by MCP full access.
+        McpFullAccess = 3,
+    }
+}
+
+code_enum! {
     /// Change state stored in `file_change.state`.
     ChangeState {
         /// Planned, not started.

@@ -20,6 +20,8 @@ pub struct HomeSummary {
     pub wizard_step: Option<i64>,
     /// Saved wizard answers JSON, if any.
     pub wizard_answers: Option<String>,
+    /// Unfinished plan ids, newest first.
+    pub unfinished_plans: Vec<String>,
 }
 
 /// Read catalog age and unfinished work. Does not record an operation.
@@ -44,6 +46,15 @@ pub fn home_summary(store: &Store) -> Result<HomeSummary, EngineError> {
             .ok()
             .flatten()
     });
+    let unfinished_plans = store
+        .journal()
+        .reader()
+        .ok()
+        .and_then(|journal| journal.unfinished_plans().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|plan| dataman_store::plan_id_hex(&plan.id))
+        .collect();
     Ok(HomeSummary {
         catalog_age_hours,
         unfinished_catalog: unfinished
@@ -53,6 +64,7 @@ pub fn home_summary(store: &Store) -> Result<HomeSummary, EngineError> {
         unfinished_wizard: wizard.is_some(),
         wizard_step: wizard.as_ref().map(|row| row.step),
         wizard_answers: wizard.map(|row| row.answers_json),
+        unfinished_plans,
     })
 }
 
