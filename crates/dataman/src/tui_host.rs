@@ -1,0 +1,225 @@
+//! Maps the TUI backend trait onto the engine session.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dataman_engine::{
+    CatalogRequest, EngineSession, SessionCommand, SessionSendError, SessionSnapshot,
+};
+use dataman_model::{DeviceClass, OperationSource, RecurseArchives};
+use dataman_platform::FileSystem;
+use dataman_store::Store;
+use dataman_tui::{
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiProgress,
+    UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+};
+use dataman_worker::StuckChoice;
+
+/// TUI host backed by a background engine session.
+pub struct TuiHost {
+    session: EngineSession,
+}
+
+impl TuiHost {
+    /// Start a host that owns `store` and `fs`.
+    #[must_use]
+    pub fn start(store: Store, fs: Arc<dyn FileSystem>, app_version: String) -> Self {
+        Self {
+            session: EngineSession::start(store, fs, app_version),
+        }
+    }
+}
+
+impl UiBackend for TuiHost {
+    fn try_command(&self, command: UiCommand) -> Result<(), UiBusy> {
+        let mapped = map_command(command);
+        self.session.try_send(mapped).map_err(|error| match error {
+            SessionSendError::Busy => UiBusy::Busy,
+            SessionSendError::Stopped => UiBusy::Stopped,
+        })
+    }
+
+    fn snapshot(&self) -> UiSnapshot {
+        map_snapshot(self.session.snapshot())
+    }
+
+    fn pause_now(&self) {
+        self.session.pause_now();
+    }
+
+    fn resume_now(&self) {
+        self.session.resume_now();
+    }
+
+    fn cancel_now(&self) {
+        self.session.cancel_now();
+    }
+
+    fn decide_stuck_now(&self, device: &str, choice: UiStuckChoice) {
+        self.session.decide_stuck_now(device, map_choice(choice));
+    }
+}
+
+fn map_choice(choice: UiStuckChoice) -> StuckChoice {
+    match choice {
+        UiStuckChoice::KeepWaiting => StuckChoice::KeepWaiting,
+        UiStuckChoice::SkipFile => StuckChoice::SkipFile,
+        UiStuckChoice::SkipDevice => StuckChoice::SkipDevice,
+    }
+}
+
+fn map_command(command: UiCommand) -> SessionCommand {
+    match command {
+        UiCommand::LoadHome => SessionCommand::LoadHome,
+        UiCommand::LoadDevices => SessionCommand::LoadDevices,
+        UiCommand::SaveWizard { step, answers_json } => {
+            SessionCommand::SaveWizard { step, answers_json }
+        }
+        UiCommand::ClearWizard => SessionCommand::ClearWizard,
+        UiCommand::StartCatalog(request) => SessionCommand::StartCatalog(map_request(request)),
+        UiCommand::Pause => SessionCommand::Pause,
+        UiCommand::Resume => SessionCommand::Resume,
+        UiCommand::Cancel => SessionCommand::Cancel,
+        UiCommand::Stuck { device, choice } => SessionCommand::Stuck {
+            device,
+            choice: map_choice(choice),
+        },
+        UiCommand::LoadStats => SessionCommand::LoadStats,
+        UiCommand::LoadHistory => SessionCommand::LoadHistory,
+    }
+}
+
+fn map_request(request: UiCatalogRequest) -> CatalogRequest {
+    CatalogRequest {
+        roots: request.roots.into_iter().map(PathBuf::from).collect(),
+        exclude_globs: Vec::new(),
+        exclude_classes: request
+            .exclude_classes
+            .iter()
+            .filter_map(|name| parse_class(name))
+            .collect(),
+        archives: match request.archives.as_str() {
+            "user" => RecurseArchives::UserContent,
+            "all" => RecurseArchives::All,
+            _ => RecurseArchives::Off,
+        },
+        metadata_only: request.metadata_only,
+        resume: request.resume,
+        include_system: request.include_system,
+        include_application: request.include_application,
+        source: OperationSource::Tui,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+fn parse_class(name: &str) -> Option<DeviceClass> {
+    match name {
+        "internal" => Some(DeviceClass::Internal),
+        "external" => Some(DeviceClass::External),
+        "removable" => Some(DeviceClass::Removable),
+        "network" => Some(DeviceClass::Network),
+        "cloud" => Some(DeviceClass::Cloud),
+        "virtual" => Some(DeviceClass::Virtual),
+        "optical" => Some(DeviceClass::Optical),
+        _ => None,
+    }
+}
+
+fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
+    UiSnapshot {
+        home: snapshot.home.map(|home| UiHome {
+            catalog_age_hours: home.catalog_age_hours,
+            unfinished_catalog: home.unfinished_catalog,
+            unfinished_wizard: home.unfinished_wizard,
+            wizard_step: home.wizard_step,
+            wizard_answers: home.wizard_answers,
+        }),
+        devices: snapshot
+            .devices
+            .map(|report| {
+                report
+                    .devices
+                    .into_iter()
+                    .map(|device| UiDevice {
+                        mount_path: device.mount_path,
+                        class: device.class,
+                        fs_type: device.fs_type,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        progress: UiProgress {
+            stage: match snapshot.progress.stage {
+                dataman_engine::CatalogStage::Listing => "listing".to_string(),
+                dataman_engine::CatalogStage::Analyzing => "analyzing".to_string(),
+                dataman_engine::CatalogStage::Done => "done".to_string(),
+            },
+            files_done: snapshot.progress.files_done,
+            bytes_done: snapshot.progress.bytes_done,
+            files_total: snapshot.progress.files_total,
+            bytes_total: snapshot.progress.bytes_total,
+            bytes_per_second: snapshot.progress.bytes_per_second,
+            seconds_left: snapshot.progress.seconds_left,
+            current_file: snapshot.progress.current_file,
+            waiting: snapshot.progress.waiting,
+            stuck: snapshot.progress.stuck.map(|stuck| UiStuck {
+                device: stuck.device,
+                path: stuck.path,
+                waited_seconds: stuck.waited_seconds,
+            }),
+            errors: snapshot.progress.errors,
+            files_failed: snapshot.progress.files_failed,
+            paused: snapshot.progress.paused,
+            cancelled: snapshot.progress.cancelled,
+        },
+        catalog_finished: snapshot.catalog.is_some(),
+        stats: snapshot.stats.map(|stats| UiStats {
+            files: stats.files,
+            bytes: stats.bytes,
+            allocated: stats.allocated,
+            mime: stats
+                .breakdowns
+                .mime
+                .into_iter()
+                .map(|bucket| UiStatsLine {
+                    name: bucket.name,
+                    files: bucket.files,
+                    bytes: bucket.bytes,
+                })
+                .collect(),
+            largest_files: stats
+                .largest_files
+                .into_iter()
+                .map(|item| (item.path, item.bytes))
+                .collect(),
+            duplicate_savings_bytes: stats.duplicate_savings_bytes,
+            compression_savings_bytes: stats.compression_savings_bytes,
+            analyzed: stats.coverage.analyzed,
+            pending: stats.coverage.pending,
+            skipped: stats.coverage.skipped,
+            failed: stats.coverage.failed,
+            errors: stats
+                .errors
+                .into_iter()
+                .map(|error| format!("{}: {}", error.path, error.message))
+                .collect(),
+        }),
+        history: snapshot
+            .history
+            .map(|report| {
+                report
+                    .operations
+                    .into_iter()
+                    .map(|line| UiHistoryLine {
+                        id: line.id,
+                        command: line.command,
+                        status: line.status,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        error: snapshot.error,
+        busy: snapshot.busy,
+        catalog_running: snapshot.catalog_running,
+    }
+}

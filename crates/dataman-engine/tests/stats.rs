@@ -39,6 +39,8 @@ fn catalog_request(root: &Path) -> CatalogRequest {
         archives: RecurseArchives::Off,
         metadata_only: false,
         resume: false,
+        include_system: true,
+        include_application: true,
         source: OperationSource::Cli,
         app_version: "0.1.0".to_string(),
     }

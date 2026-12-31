@@ -38,7 +38,7 @@ pub use error::StoreError;
 pub use journal::{
     FileChangeInsert, FileChangeRow, JournalDb, JournalOpen, JournalReader,
     OPERATION_UPDATE_INTERVAL_MS, OperationDetail, OperationFinish, OperationListFilter,
-    OperationProgress, OperationRow, OperationStart, PlanInsert,
+    OperationProgress, OperationRow, OperationStart, PlanInsert, WizardRow,
 };
 pub use json_file::{Loaded, load_json, save_json};
 pub use keys::{file_key, path_key, sha256_key};

@@ -1,5 +1,6 @@
 //! Command-line interface for the `dataman` binary.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,8 +26,8 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
     about = "Catalog, deduplicate and organize large sets of files.",
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
-                  This build catalogs files, lists devices, shows stats, finds files and lists history.
-                  The TUI and MCP server land later."
+                  With no command it opens the TUI. This build catalogs files, lists devices,
+                  shows stats, finds files and lists history. The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -35,7 +36,7 @@ pub struct Cli {
     /// Write JSON to stdout. JSON stays in English.
     #[arg(long, global = true)]
     pub json: bool,
-    /// Command to run. With no command this build prints a foundation message.
+    /// Command to run. With no command this build opens the TUI.
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -234,8 +235,7 @@ pub struct CliOutcome {
 impl Cli {
     /// Run the selected front end.
     ///
-    /// With no subcommand the finished tool opens the TUI. Until that exists,
-    /// this build reports that the interactive interface is not available yet.
+    /// With no subcommand the tool opens the TUI.
     ///
     /// # Errors
     ///
@@ -326,15 +326,38 @@ impl Cli {
 
         match &self.command {
             None => {
-                println!(
-                    "{}",
-                    locale.text_args(
-                        "foundation-ready",
-                        &[("version", env!("CARGO_PKG_VERSION").to_string())]
-                    )
+                let Some(store) = store else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+                    eprintln!("{}", locale.text("tui-needs-terminal"));
+                    return Ok(CliOutcome { code: 1 });
+                }
+                let ui = match data_dir.as_ref().map(|dir| dir.load_config()) {
+                    Some(Ok(Loaded::Current(config))) => config.ui,
+                    _ => dataman_model::UiConfig::default(),
+                };
+                let host = crate::tui_host::TuiHost::start(
+                    store,
+                    Arc::new(RealFs::new()),
+                    env!("CARGO_PKG_VERSION").to_string(),
                 );
-                println!("{}", locale.text("foundation-help"));
-                Ok(CliOutcome { code: 0 })
+                match dataman_tui::run(
+                    dataman_tui::TuiOptions {
+                        locale: locale.clone(),
+                        ui,
+                    },
+                    &host,
+                ) {
+                    Ok(()) => Ok(CliOutcome { code: 0 }),
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            locale.text_args("error-tui", &[("message", error.to_string())])
+                        );
+                        Ok(CliOutcome { code: 1 })
+                    }
+                }
             }
             Some(Command::Devices) => {
                 let Some(store) = store.as_ref() else {
@@ -411,6 +434,8 @@ impl Cli {
                     archives: archives.to_recurse(),
                     metadata_only: *metadata_only,
                     resume: *resume,
+                    include_system: true,
+                    include_application: true,
                     source: OperationSource::Cli,
                     app_version: env!("CARGO_PKG_VERSION").to_string(),
                 };

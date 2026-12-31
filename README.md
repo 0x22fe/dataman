@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, and the `catalog`, `devices`, `stats`, `find` and read-only `history` commands. Deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find` and read-only `history` commands, and the TUI shell. Deduplicate, organize and the other changing commands land in later pull requests.
 
 ## Install
 
@@ -35,12 +35,13 @@ dataman devices
 
 `dataman catalog` lists names and metadata, then reads file contents once. Unchanged files are skipped on the next run. A killed scan continues with `dataman catalog --resume`. Online-only cloud files are recorded from metadata and are never downloaded. `--archives` defaults to off. `--live` is not available yet. `--metadata-only` records names without reading contents. `--json` writes English JSON.
 
-With no arguments the binary still prints a short foundation message. The TUI lands later.
+With no arguments, `dataman` opens the TUI when it is started from a terminal. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats and History. Deduplicate, Organize and Consolidate are shown as unavailable. The catalog wizard collects folders and options, then runs the same catalog as the command. Progress shows files, bytes, speed, time left, the current file, waiting devices and errors, with pause.
 
 ```text
+dataman
+dataman --lang fr
 dataman --version
 dataman --help
-dataman --lang fr
 ```
 
 ## Common tasks
@@ -54,7 +55,7 @@ dataman history show 1
 
 `stats` reads the catalog and reports counts, sizes, space really used, breakdowns, largest files and folders, coverage and errors. Duplicate savings come from hashes already stored. Compression savings are an estimate. `find` searches cataloged names. `history` lists changing operations; `--all` includes catalog, stats, find and other read-only runs. `history undo` and `history prune` are not available yet.
 
-Later pull requests add `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
+The TUI home screen also opens Stats and History. Later pull requests add `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
 
 ## History and undo
 

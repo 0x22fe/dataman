@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/dataman",
     "crates/dataman-engine",
+    "crates/dataman-tui",
     "crates/dataman-locale",
     "crates/dataman-log",
     "crates/dataman-model",
@@ -26,6 +27,9 @@ publish = false
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 dataman-engine = { path = "crates/dataman-engine", version = "0.1.0" }
+dataman-tui = { path = "crates/dataman-tui", version = "0.1.0" }
+ratatui = "0.30.0"
+crossterm = "0.29.0"
 dataman-locale = { path = "crates/dataman-locale", version = "0.1.0" }
 dataman-log = { path = "crates/dataman-log", version = "0.1.0" }
 dataman-model = { path = "crates/dataman-model", version = "0.1.0" }

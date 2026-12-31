@@ -2,8 +2,8 @@
 //!
 //! `--version` and `--help` stay in English. `--lang` chooses the language of
 //! readable output. This build runs `catalog`, `devices`, `stats`, `find` and
-//! read-only `history`. Later pull requests add the TUI, the other CLI
-//! commands and the MCP server.
+//! read-only `history`. With no command it opens the TUI. Later pull requests
+//! add the other CLI commands and the MCP server.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
