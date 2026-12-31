@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 1: workspace, CI, commit hook, docs and logo.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 2: core types, exact path handling, the OS data folder, and versioned JSON config.
 
 ## Current state
 
@@ -11,11 +11,62 @@ The workspace contains:
 | Crate | Role now |
 |---|---|
 | `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work. With no arguments it reports that later front ends are not in this build yet. |
+| `crates/dataman-model` | Shared types and exact path handling. No I/O. |
+| `crates/dataman-store` | OS data folder, versioned JSON files, and published JSON Schemas. SQLite and secrets encryption are not in this revision. |
 | `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. |
 
 Toolchain: Rust 1.101.0, edition 2024, pinned in `rust-toolchain.toml`.
 
-The binary currently depends only on `clap`. It forbids `unsafe`. Every public item is documented.
+The binary currently depends only on `clap`. Every crate forbids `unsafe`. Every public item is documented.
+
+## Paths
+
+`dataman-model::StoredPath` keeps a path as exact bytes:
+
+- Unix: the OS bytes, which may be invalid UTF-8.
+- Windows: WTF-8, which can represent unpaired UTF-16 surrogates.
+
+A path becomes text only for display. Control characters are escaped in that display string. JSON stores a Unicode path as a string. Any other path is `{ "bytes": "<base64>" }`, so none is lost.
+
+## Data folder
+
+| OS | Location |
+|---|---|
+| macOS | `~/Library/Application Support/dataman` |
+| Linux | `$XDG_DATA_HOME/dataman`, normally `~/.local/share/dataman`. A relative `XDG_DATA_HOME` is ignored. |
+| Windows | `%LOCALAPPDATA%\dataman` |
+
+```text
+dataman/
+  config.json
+  providers.json
+  secrets.json
+  schemes/<name>.json
+  profiles/<command>/<name>.json
+  logs/
+  tools/ffmpeg/
+  backups/  tmp/
+```
+
+`DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files are mode `0600`. On Linux a network filesystem (`nfs`, `cifs`, `smb3`, `fuse.sshfs` and similar) is refused. A Windows UNC path is refused. `catalog.db` and `journal.db` are created in PR 4.
+
+Until `dataman-platform` lands in PR 5, store uses `std::fs` directly. Exclusion by file identity, mapped Windows network drives, and macOS network mounts need the platform crate.
+
+## JSON files
+
+Every file has a `schema_version`. This build writes version 1. Published schemas live in `schemas/`.
+
+- Saving writes a temp file, flushes it, then replaces the old one. The previous version stays as `.bak`.
+- A syntax error is reported with line and column. A field error is reported with its path, such as `catalog.memory_limit_bytes`.
+- A damaged file is never rewritten, including by a later save.
+- A file whose `schema_version` is newer than this build is opened read-only.
+- A missing `config.json` or `providers.json` loads as defaults and is not written until something saves.
+
+`secrets.json` is parsed as an envelope only. Master-password encryption is PR 16.
+
+## Core types
+
+`dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest. Later crates store those codes in SQLite.
 
 ## Planned crate layout
 
@@ -46,16 +97,6 @@ xtask/                developer tasks: hooks, AI test server, translation checks
 - Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 - The interface never waits for disk, database or network work.
 - The data folder is private to the user and excluded from every operation.
-
-## Data folder
-
-Not created in this revision. Later crates will use:
-
-| OS | Location |
-|---|---|
-| macOS | `~/Library/Application Support/dataman` |
-| Linux | `$XDG_DATA_HOME/dataman`, normally `~/.local/share/dataman` |
-| Windows | `%LOCALAPPDATA%\dataman` |
 
 ## Commit hook
 

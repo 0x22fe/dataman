@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation: the workspace, CI, the commit hook and the docs. Catalog, deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation plus core types, exact path handling, the OS data folder and versioned JSON config. Catalog, deduplicate, organize and the other commands land in later pull requests.
 
 ## Install
 
@@ -63,7 +63,7 @@ Video comparison will use ffmpeg when it is installed. If it is missing, dataman
 
 ## Privacy
 
-Catalog data stays in the OS application-data folder. Optional AI servers will see file metadata, never file contents.
+Catalog data stays in the OS application-data folder: `~/Library/Application Support/dataman` on macOS, `$XDG_DATA_HOME/dataman` (normally `~/.local/share/dataman`) on Linux, and `%LOCALAPPDATA%\dataman` on Windows. Optional AI servers will see file metadata, never file contents. A damaged `config.json` is reported and left unchanged.
 
 ## HEIC
 

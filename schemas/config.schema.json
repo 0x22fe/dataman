@@ -1,0 +1,691 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Config",
+  "description": "Root of `config.json`.",
+  "type": "object",
+  "properties": {
+    "catalog": {
+      "description": "Catalog settings.",
+      "$ref": "#/$defs/CatalogConfig"
+    },
+    "dedupe": {
+      "description": "Deduplicate settings.",
+      "$ref": "#/$defs/DedupeConfig"
+    },
+    "ffmpeg": {
+      "description": "ffmpeg settings.",
+      "$ref": "#/$defs/FfmpegConfig"
+    },
+    "history": {
+      "description": "History retention.",
+      "$ref": "#/$defs/HistoryConfig"
+    },
+    "live": {
+      "description": "Live catalog settings.",
+      "$ref": "#/$defs/LiveConfig"
+    },
+    "logs": {
+      "description": "Log retention.",
+      "$ref": "#/$defs/LogsConfig"
+    },
+    "organize": {
+      "description": "Organize settings.",
+      "$ref": "#/$defs/OrganizeConfig"
+    },
+    "patch": {
+      "description": "Patch settings.",
+      "$ref": "#/$defs/PatchConfig"
+    },
+    "plan": {
+      "description": "Plan settings.",
+      "$ref": "#/$defs/PlanConfig"
+    },
+    "removal": {
+      "description": "Removal settings.",
+      "$ref": "#/$defs/RemovalConfig"
+    },
+    "schema_version": {
+      "description": "File format version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "secrets": {
+      "description": "Secrets unlock settings.",
+      "$ref": "#/$defs/SecretsConfig"
+    },
+    "ui": {
+      "description": "Interface settings.",
+      "$ref": "#/$defs/UiConfig"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "catalog",
+    "plan",
+    "live",
+    "dedupe",
+    "patch",
+    "organize",
+    "removal",
+    "history",
+    "logs",
+    "secrets",
+    "ffmpeg",
+    "ui"
+  ],
+  "$defs": {
+    "ArchiveLimits": {
+      "description": "Archive safety limits.",
+      "type": "object",
+      "properties": {
+        "max_depth": {
+          "description": "Maximum nesting depth.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_expanded_bytes": {
+          "description": "Maximum expanded size in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_members": {
+          "description": "Maximum member count.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_ratio": {
+          "description": "Maximum expansion ratio.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_depth",
+        "max_expanded_bytes",
+        "max_ratio",
+        "max_members"
+      ]
+    },
+    "CatalogConfig": {
+      "description": "Catalog settings.",
+      "type": "object",
+      "properties": {
+        "archive_limits": {
+          "description": "Archive safety limits.",
+          "$ref": "#/$defs/ArchiveLimits"
+        },
+        "exclude_device_classes": {
+          "description": "Device classes left out of a catalog by default.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeviceClass"
+          }
+        },
+        "exclude_globs": {
+          "description": "Globs left out of a catalog.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "memory_limit_bytes": {
+          "description": "Shared memory limit for analysis.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "recurse_archives": {
+          "description": "How far to look inside archives.",
+          "$ref": "#/$defs/RecurseArchives"
+        },
+        "stale_after_hours": {
+          "description": "Hours after which a catalog is stale.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stuck_read_seconds": {
+          "description": "Seconds before a stuck read is recorded as timed out.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exclude_device_classes",
+        "exclude_globs",
+        "recurse_archives",
+        "archive_limits",
+        "memory_limit_bytes",
+        "stuck_read_seconds",
+        "stale_after_hours"
+      ]
+    },
+    "ClashStyle": {
+      "description": "Clash style stored in `file_change.clash_style`.",
+      "oneOf": [
+        {
+          "description": "Ascending number, the default.",
+          "type": "string",
+          "const": "number"
+        },
+        {
+          "description": "Date.",
+          "type": "string",
+          "const": "date"
+        },
+        {
+          "description": "Month.",
+          "type": "string",
+          "const": "month"
+        },
+        {
+          "description": "Date and time.",
+          "type": "string",
+          "const": "date_time"
+        },
+        {
+          "description": "Original folder name.",
+          "type": "string",
+          "const": "original_folder"
+        },
+        {
+          "description": "Short content code.",
+          "type": "string",
+          "const": "content_code"
+        },
+        {
+          "description": "Keep the name and use a subfolder.",
+          "type": "string",
+          "const": "no_rename"
+        }
+      ]
+    },
+    "DedupeConfig": {
+      "description": "Deduplicate settings.",
+      "type": "object",
+      "properties": {
+        "image_distance": {
+          "description": "Image distance limit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "raw_distance": {
+          "description": "Raw similarity distance limit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text_overlap": {
+          "description": "Text overlap threshold.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "raw_distance",
+        "image_distance",
+        "text_overlap"
+      ]
+    },
+    "DeviceClass": {
+      "description": "Device class stored in `device.class`.",
+      "oneOf": [
+        {
+          "description": "Internal disk.",
+          "type": "string",
+          "const": "internal"
+        },
+        {
+          "description": "External disk.",
+          "type": "string",
+          "const": "external"
+        },
+        {
+          "description": "Removable media.",
+          "type": "string",
+          "const": "removable"
+        },
+        {
+          "description": "Network mount.",
+          "type": "string",
+          "const": "network"
+        },
+        {
+          "description": "Cloud placeholder volume.",
+          "type": "string",
+          "const": "cloud"
+        },
+        {
+          "description": "Virtual filesystem.",
+          "type": "string",
+          "const": "virtual"
+        },
+        {
+          "description": "Optical disc.",
+          "type": "string",
+          "const": "optical"
+        }
+      ]
+    },
+    "FfmpegConfig": {
+      "description": "ffmpeg settings.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "User-chosen ffmpeg path, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoredPath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "suggest": {
+          "description": "Suggest installing ffmpeg when it is missing.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "suggest"
+      ]
+    },
+    "HistoryConfig": {
+      "description": "History retention.",
+      "type": "object",
+      "properties": {
+        "detail_days": {
+          "description": "Days to keep per-file details.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "detail_max_bytes": {
+          "description": "Maximum bytes of per-file details.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "read_only_days": {
+          "description": "Days to keep read-only operations.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "detail_days",
+        "detail_max_bytes",
+        "read_only_days"
+      ]
+    },
+    "LiveConfig": {
+      "description": "Live catalog settings.",
+      "type": "object",
+      "properties": {
+        "full_sweep_hours": {
+          "description": "Hours between full sweeps.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "scope": {
+          "description": "Live catalog scope.",
+          "$ref": "#/$defs/LiveScope"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "full_sweep_hours"
+      ]
+    },
+    "LiveScope": {
+      "description": "Live catalog scope.",
+      "oneOf": [
+        {
+          "description": "Whole system, as far as the account may read.",
+          "type": "string",
+          "const": "whole_system"
+        }
+      ]
+    },
+    "LogLevel": {
+      "description": "Log level.",
+      "oneOf": [
+        {
+          "description": "Error only.",
+          "type": "string",
+          "const": "error"
+        },
+        {
+          "description": "Warnings and errors.",
+          "type": "string",
+          "const": "warn"
+        },
+        {
+          "description": "Informational logs.",
+          "type": "string",
+          "const": "info"
+        },
+        {
+          "description": "Debug logs.",
+          "type": "string",
+          "const": "debug"
+        },
+        {
+          "description": "Trace logs.",
+          "type": "string",
+          "const": "trace"
+        }
+      ]
+    },
+    "LogsConfig": {
+      "description": "Log settings.",
+      "type": "object",
+      "properties": {
+        "level": {
+          "description": "Log level.",
+          "$ref": "#/$defs/LogLevel"
+        },
+        "max_days": {
+          "description": "Days to keep logs.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "max_total_bytes": {
+          "description": "Maximum total log bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "level",
+        "max_days",
+        "max_total_bytes"
+      ]
+    },
+    "OrganizeConfig": {
+      "description": "Organize settings.",
+      "type": "object",
+      "properties": {
+        "clash_style": {
+          "description": "Default clash style.",
+          "$ref": "#/$defs/ClashStyle"
+        },
+        "units": {
+          "description": "Project-folder overrides.",
+          "$ref": "#/$defs/OrganizeUnits"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "clash_style",
+        "units"
+      ]
+    },
+    "OrganizeUnits": {
+      "description": "Project-folder overrides.",
+      "type": "object",
+      "properties": {
+        "always": {
+          "description": "Folder names always treated as units.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "never": {
+          "description": "Folder names never treated as units.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "always",
+        "never"
+      ]
+    },
+    "PatchConfig": {
+      "description": "Patch settings.",
+      "type": "object",
+      "properties": {
+        "location": {
+          "description": "Where patch files are written.",
+          "$ref": "#/$defs/PatchLocation"
+        },
+        "min_saving_bytes": {
+          "description": "Minimum saving in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "min_saving_ratio": {
+          "description": "Minimum saving ratio.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min_saving_ratio",
+        "min_saving_bytes",
+        "location"
+      ]
+    },
+    "PatchLocation": {
+      "description": "Where a patch file is stored.",
+      "oneOf": [
+        {
+          "description": "Beside the kept file.",
+          "type": "string",
+          "const": "beside"
+        },
+        {
+          "description": "In a `.dataman` folder in the same directory.",
+          "type": "string",
+          "const": "dataman_folder"
+        }
+      ]
+    },
+    "PlanConfig": {
+      "description": "Plan settings.",
+      "type": "object",
+      "properties": {
+        "watch_folders": {
+          "description": "Watch folders while a plan is open.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "watch_folders"
+      ]
+    },
+    "RecurseArchives": {
+      "description": "How far cataloging looks inside archives.",
+      "oneOf": [
+        {
+          "description": "Do not look inside archives.",
+          "type": "string",
+          "const": "off"
+        },
+        {
+          "description": "Look inside user archives only.",
+          "type": "string",
+          "const": "user_content"
+        },
+        {
+          "description": "Look inside every archive.",
+          "type": "string",
+          "const": "all"
+        }
+      ]
+    },
+    "RemovalConfig": {
+      "description": "Removal settings.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Default removal method.",
+          "$ref": "#/$defs/RemovalDefault"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "default"
+      ]
+    },
+    "RemovalDefault": {
+      "description": "Default removal method.",
+      "oneOf": [
+        {
+          "description": "Move to trash.",
+          "type": "string",
+          "const": "trash"
+        },
+        {
+          "description": "Delete permanently, still requiring approval.",
+          "type": "string",
+          "const": "delete"
+        }
+      ]
+    },
+    "SecretsConfig": {
+      "description": "Secrets settings.",
+      "type": "object",
+      "properties": {
+        "auto_lock_minutes": {
+          "description": "Minutes before the master key locks.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "auto_lock_minutes"
+      ]
+    },
+    "StoredPath": {
+      "description": "A Unicode path string, or exact bytes as {\"bytes\": \"<base64>\"} when the name is not valid Unicode.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "type": "string",
+              "contentEncoding": "base64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bytes"
+          ]
+        }
+      ]
+    },
+    "UiConfig": {
+      "description": "Interface settings.",
+      "type": "object",
+      "properties": {
+        "language": {
+          "description": "Interface language.",
+          "$ref": "#/$defs/UiLanguage"
+        },
+        "mouse": {
+          "description": "Enable mouse input.",
+          "type": "boolean"
+        },
+        "reduced_motion": {
+          "description": "Reduce motion.",
+          "type": "boolean"
+        },
+        "theme": {
+          "description": "Colour theme.",
+          "$ref": "#/$defs/UiTheme"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "language",
+        "theme",
+        "mouse",
+        "reduced_motion"
+      ]
+    },
+    "UiLanguage": {
+      "description": "Interface language.",
+      "oneOf": [
+        {
+          "description": "Use the system language.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "English.",
+          "type": "string",
+          "const": "en"
+        },
+        {
+          "description": "French.",
+          "type": "string",
+          "const": "fr"
+        },
+        {
+          "description": "Spanish.",
+          "type": "string",
+          "const": "es"
+        }
+      ]
+    },
+    "UiTheme": {
+      "description": "Interface theme.",
+      "oneOf": [
+        {
+          "description": "Choose from the terminal.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Light theme.",
+          "type": "string",
+          "const": "light"
+        },
+        {
+          "description": "Dark theme.",
+          "type": "string",
+          "const": "dark"
+        },
+        {
+          "description": "16-colour theme.",
+          "type": "string",
+          "const": "sixteen"
+        }
+      ]
+    }
+  }
+}
