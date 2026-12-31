@@ -1,0 +1,25 @@
+[package]
+name = "dataman-locale"
+description = "Translated text, number and date formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dataman-model.workspace = true
+i18n-embed.workspace = true
+i18n-embed-fl.workspace = true
+jiff.workspace = true
+rust-embed.workspace = true
+sys-locale.workspace = true
+thiserror.workspace = true
+unic-langid.workspace = true
+
+[build-dependencies]
+fluent-syntax.workspace = true
+
+[lints]
+workspace = true

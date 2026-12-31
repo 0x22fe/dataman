@@ -14,6 +14,7 @@ mod path;
 mod profile;
 mod providers;
 mod scheme;
+mod secret;
 mod secrets;
 mod wtf8;
 
@@ -34,6 +35,7 @@ pub use path::{PathError, StoredPath};
 pub use profile::{ConsolidateProfile, ProfileDeduplicate, ProfileOrganize, ProfileRemove};
 pub use providers::{Provider, ProviderKind, ProvidersFile};
 pub use scheme::{Scheme, SchemeFolder, SchemeRule, SchemeRuleClause, UnmatchedPolicy};
+pub use secret::SecretString;
 pub use secrets::{SecretEntry, SecretKdf, SecretsFile, WrappedKey};
 pub use wtf8::Wtf8Error;
 

@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/dataman", "crates/dataman-model", "crates/dataman-store", "xtask"]
+members = [
+    "crates/dataman",
+    "crates/dataman-locale",
+    "crates/dataman-log",
+    "crates/dataman-model",
+    "crates/dataman-store",
+    "xtask",
+]
 default-members = ["crates/dataman"]
 
 [workspace.package]
@@ -14,13 +21,27 @@ publish = false
 [workspace.dependencies]
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
+dataman-locale = { path = "crates/dataman-locale", version = "0.1.0" }
+dataman-log = { path = "crates/dataman-log", version = "0.1.0" }
 dataman-model = { path = "crates/dataman-model", version = "0.1.0" }
+dataman-store = { path = "crates/dataman-store", version = "0.1.0" }
+flate2 = "1.2.0"
+fluent-syntax = "0.12.0"
+i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10.1"
+jiff = "1.1.1"
+rust-embed = "8.14.0"
 schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_path_to_error = "0.1.20"
 sha2 = "0.11.3"
+sys-locale = "0.3.2"
 thiserror = "2.0.28"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["std", "registry"] }
+unic-langid = "0.9"
+zeroize = { version = "1.9.2", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

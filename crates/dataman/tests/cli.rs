@@ -2,11 +2,30 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Path to the `dataman` binary built for this test crate.
 fn dataman() -> Command {
     Command::new(env!("CARGO_BIN_EXE_dataman"))
+}
+
+fn isolated_data_home() -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("dataman-cli-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn with_data_home(command: &mut Command, home: &PathBuf) {
+    command.env("XDG_DATA_HOME", home);
+    command.env("HOME", home);
+    command.env("LOCALAPPDATA", home);
 }
 
 #[test]
@@ -32,9 +51,9 @@ fn version_flag_prints_name_and_package_version() {
 }
 
 #[test]
-fn help_flag_succeeds() {
+fn help_flag_succeeds_in_english() {
     let output = dataman()
-        .arg("--help")
+        .args(["--lang", "fr", "--help"])
         .output()
         .expect("failed to run dataman --help");
     assert!(output.status.success());
@@ -50,4 +69,42 @@ fn unknown_flag_is_usage_error() {
         .output()
         .expect("failed to run dataman with an unknown flag");
     assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn french_flag_translates_the_foundation_message() {
+    let home = isolated_data_home();
+    let mut command = dataman();
+    with_data_home(&mut command, &home);
+    let output = command
+        .args(["--lang", "fr"])
+        .output()
+        .expect("failed to run dataman --lang fr");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Exécutez"),
+        "expected French help hint, got {stdout:?}"
+    );
+}
+
+#[test]
+fn spanish_flag_translates_the_foundation_message() {
+    let home = isolated_data_home();
+    let mut command = dataman();
+    with_data_home(&mut command, &home);
+    let output = command
+        .args(["--lang", "es"])
+        .output()
+        .expect("failed to run dataman --lang es");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Ejecute"),
+        "expected Spanish help hint, got {stdout:?}"
+    );
 }

@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation plus core types, exact path handling, the OS data folder and versioned JSON config. Catalog, deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, and English, French and Spanish text. Catalog, deduplicate, organize and the other commands land in later pull requests.
 
 ## Install
 
@@ -34,11 +34,12 @@ The `catalog` command is not in this build yet. After it lands, a first run will
 dataman catalog ~/Documents
 ```
 
-Until then, the binary only answers `--version` and `--help`:
+Until then, the binary answers `--version` and `--help`, and with no arguments prints a short foundation message:
 
 ```text
 dataman --version
 dataman --help
+dataman --lang fr
 ```
 
 ## Common tasks
@@ -55,7 +56,7 @@ A local MCP server will start with `dataman mcp`. The access level is chosen at 
 
 ## Languages
 
-The TUI and the CLI's readable output will ship in English, French and Spanish. Command names, `--help`, JSON, logs and MCP stay in English.
+The TUI and the CLI's readable output ship in English, French and Spanish. Choose a language with `--lang en`, `--lang fr` or `--lang es`, or with `ui.language` in the config. Regional tags such as `fr-CA` use French. Command names, `--help`, JSON, logs and MCP stay in English. A native speaker should review the French and Spanish before v1.0.
 
 ## ffmpeg
 
@@ -63,7 +64,7 @@ Video comparison will use ffmpeg when it is installed. If it is missing, dataman
 
 ## Privacy
 
-Catalog data stays in the OS application-data folder: `~/Library/Application Support/dataman` on macOS, `$XDG_DATA_HOME/dataman` (normally `~/.local/share/dataman`) on Linux, and `%LOCALAPPDATA%\dataman` on Windows. Optional AI servers will see file metadata, never file contents. A damaged `config.json` is reported and left unchanged.
+Catalog data stays in the OS application-data folder: `~/Library/Application Support/dataman` on macOS, `$XDG_DATA_HOME/dataman` (normally `~/.local/share/dataman`) on Linux, and `%LOCALAPPDATA%\dataman` on Windows. Logs and crash reports live in the `logs/` folder there. Local logs include file paths and are readable only by you. Optional AI servers will see file metadata, never file contents. A damaged `config.json` is reported and left unchanged.
 
 ## HEIC
 

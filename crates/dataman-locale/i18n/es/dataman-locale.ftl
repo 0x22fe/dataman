@@ -1,0 +1,41 @@
+language-name = Español
+language-en = Inglés
+language-fr = Francés
+language-es = Español
+
+yes = Sí
+no = No
+
+foundation-ready = dataman { $version } es la base del proyecto. La interfaz de texto, los comandos y el servidor MCP llegarán en pull requests posteriores.
+foundation-help = Ejecute `dataman --help` para ver el uso.
+
+file-count = { $count ->
+    [one] { $count } archivo
+   *[other] { $count } archivos
+}
+folder-count = { $count ->
+    [one] { $count } carpeta
+   *[other] { $count } carpetas
+}
+
+error-generic = Se produjo un error: { $message }
+error-data-folder = No se puede abrir la carpeta de datos de dataman: { $message }
+error-config = El archivo de configuración está dañado: { $message }
+
+logs-path = Los registros se guardan en { $path }
+logs-export-preview = Revise esta exportación anonimizada antes de guardarla.
+logs-export-saved = Los registros anonimizados se guardaron en { $path }
+
+month-1 = enero
+month-2 = febrero
+month-3 = marzo
+month-4 = abril
+month-5 = mayo
+month-6 = junio
+month-7 = julio
+month-8 = agosto
+month-9 = septiembre
+month-10 = octubre
+month-11 = noviembre
+month-12 = diciembre
+date-long = { $day } { $month } { $year }
