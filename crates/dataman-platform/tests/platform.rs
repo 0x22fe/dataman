@@ -175,6 +175,33 @@ fn fault_injection_fail_hang_and_crash() {
 }
 
 #[test]
+fn two_hangs_are_counted_until_released() {
+    let dir = temp_dir();
+    let fs = Arc::new(FaultFs::new(RealFs::new()));
+    fs.push(Fault {
+        op: Some(FsOp::ReadDir),
+        kind: FaultKind::Hang,
+    });
+    fs.push(Fault {
+        op: Some(FsOp::ReadDir),
+        kind: FaultKind::Hang,
+    });
+    let first = Arc::clone(&fs);
+    let first_dir = dir.clone();
+    let first_handle = thread::spawn(move || first.read_dir(&first_dir));
+    assert!(wait_until(Duration::from_secs(2), || fs.hanging_count() == 1));
+    let second = Arc::clone(&fs);
+    let second_dir = dir.clone();
+    let second_handle = thread::spawn(move || second.read_dir(&second_dir));
+    assert!(wait_until(Duration::from_secs(2), || fs.hanging_count() == 2));
+    fs.release_hangs();
+    first_handle.join().unwrap().unwrap();
+    second_handle.join().unwrap().unwrap();
+    assert_eq!(fs.hanging_count(), 0);
+    assert!(!fs.is_hanging());
+}
+
+#[test]
 fn journal_paths_are_compared_with_the_disk() {
     let dir = temp_dir();
     let fs = RealFs::new();

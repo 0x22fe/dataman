@@ -61,7 +61,7 @@ The data folder is excluded by file identity, not only by path. `DataFolderExclu
 
 ## Platform layer
 
-All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to the operating system. `FaultFs` wraps another implementation and can fail, hang or report a crash at any listed call, so later tests can stall a device without freezing the rest of the process.
+All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to the operating system. `FaultFs` wraps another implementation and can fail, hang or report a crash at any listed call, so later tests can stall a device without freezing the rest of the process. Several calls can hang at once; `hanging_count` reports how many are blocked until `release_hangs`.
 
 - Metadata and directory listing never follow a symlink.
 - Rename uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and `MoveFileExW` without replace on Windows. An existing destination is left unchanged. Static musl builds call the `renameat2` syscall because musl 1.2.4 does not export that function.
@@ -78,7 +78,7 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 
 ## Workers and single-pass analysis
 
-The interface never waits for disk work. `dataman-worker` owns one bounded queue per device. `try_submit` never blocks: a full queue returns busy. Progress is one slot that workers overwrite. Cancel is acknowledged at once. Quitting does not join a thread that is stuck in an OS read.
+The interface never waits for disk work. `dataman-worker` owns one bounded queue per device. `try_submit` never blocks: a full queue returns busy. The busy-queue test hangs every reader on that device so a free reader cannot drain the queue while the test fills it. Progress is one slot that workers overwrite. Cancel is acknowledged at once. Quitting does not join a thread that is stuck in an OS read.
 
 Each device gets its own workers, so a hung read on one device does not stop another:
 
@@ -161,7 +161,7 @@ History retention limits are in `config.json`, including the 10,000-row cap for 
 
 - A file is closed at 20 MB or at exit, then compressed with gzip. Compression of a rotated file runs on a background thread.
 - The current file stays plain text and is flushed every second, so a kill loses at most the last second.
-- Log lines go through a bounded queue. If the queue is full, lines are dropped and the next written line records how many were dropped.
+- Log lines go through a bounded queue. If the queue is full, lines are dropped and the next written line records how many were dropped. The overflow test pauses the writer with `LogGuard::pause_writer` so a full queue is guaranteed, then resumes it before flush.
 - A panic writes `crash-<pid>-<start>.json` at once.
 - The next start compresses leftover `.jsonl` files whose lock is free, then applies retention: 30 days and 200 MB by default, both taken from `config.json`.
 - On Unix, log files are mode `0600`.

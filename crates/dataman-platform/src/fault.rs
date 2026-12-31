@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -78,6 +79,7 @@ struct FaultState {
     queue: Mutex<VecDeque<Fault>>,
     hang: Mutex<bool>,
     hang_cv: Condvar,
+    hanging_count: AtomicUsize,
 }
 
 /// File system that wraps another and injects faults.
@@ -96,6 +98,7 @@ impl<F> FaultFs<F> {
                 queue: Mutex::new(VecDeque::new()),
                 hang: Mutex::new(false),
                 hang_cv: Condvar::new(),
+                hanging_count: AtomicUsize::new(0),
             }),
         }
     }
@@ -115,11 +118,13 @@ impl<F> FaultFs<F> {
     /// True when a call is currently blocked on a hang fault.
     #[must_use]
     pub fn is_hanging(&self) -> bool {
-        self.state
-            .hang
-            .lock()
-            .map(|hanging| *hanging)
-            .unwrap_or(false)
+        self.hanging_count() > 0
+    }
+
+    /// How many calls are currently blocked on a hang fault.
+    #[must_use]
+    pub fn hanging_count(&self) -> usize {
+        self.state.hanging_count.load(Ordering::SeqCst)
     }
 
     fn apply(&self, op: FsOp, path: &Path) -> Result<(), PlatformError> {
@@ -148,21 +153,26 @@ impl FaultState {
                 kind: "crash",
             }),
             Some(FaultKind::Hang) => {
-                let mut hanging = self.hang.lock().map_err(|_| PlatformError::Injected {
-                    path: path.to_path_buf(),
-                    kind: "hang",
-                })?;
-                *hanging = true;
-                while *hanging {
-                    hanging = self
-                        .hang_cv
-                        .wait(hanging)
-                        .map_err(|_| PlatformError::Injected {
-                            path: path.to_path_buf(),
-                            kind: "hang",
-                        })?;
-                }
-                Ok(())
+                self.hanging_count.fetch_add(1, Ordering::SeqCst);
+                let result = (|| {
+                    let mut hanging = self.hang.lock().map_err(|_| PlatformError::Injected {
+                        path: path.to_path_buf(),
+                        kind: "hang",
+                    })?;
+                    *hanging = true;
+                    while *hanging {
+                        hanging =
+                            self.hang_cv
+                                .wait(hanging)
+                                .map_err(|_| PlatformError::Injected {
+                                    path: path.to_path_buf(),
+                                    kind: "hang",
+                                })?;
+                    }
+                    Ok(())
+                })();
+                self.hanging_count.fetch_sub(1, Ordering::SeqCst);
+                result
             }
         }
     }

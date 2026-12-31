@@ -180,6 +180,12 @@ fn stuck_read_times_out_and_replaces_the_worker() {
 fn full_queue_returns_busy_without_waiting() {
     let dir = temp_dir();
     let hung_fs = Arc::new(FaultFs::new(RealFs::new()));
+    // Network devices start two readers. Hang every OpenRead so neither
+    // reader can drain the queue while the test fills it.
+    hung_fs.push(Fault {
+        op: Some(FsOp::OpenRead),
+        kind: FaultKind::Hang,
+    });
     hung_fs.push(Fault {
         op: Some(FsOp::OpenRead),
         kind: FaultKind::Hang,
@@ -191,19 +197,33 @@ fn full_queue_returns_busy_without_waiting() {
     pool.add_device(device("nas", DeviceClass::Network, 0), hung_fs.clone());
     let first = write_file(&dir, "a.bin", b"aaaaaaaaaaaaaaaaaaaa");
     pool.try_submit("nas", first).unwrap();
-    assert!(wait_until(Duration::from_secs(2), || hung_fs.is_hanging()));
-    // Fill the queue while the only readers are hung or busy.
-    let mut busy = false;
-    for index in 0..8 {
-        let path = write_file(&dir, &format!("q{index}.bin"), b"bbbbbbbbbbbbbbbbbbbb");
-        if pool.try_submit("nas", path) == Err(SubmitError::Busy) {
-            busy = true;
-            break;
-        }
-    }
+    assert!(wait_until(Duration::from_secs(2), || hung_fs
+        .hanging_count()
+        >= 1));
+    let second = write_file(&dir, "b.bin", b"bbbbbbbbbbbbbbbbbbbb");
+    pool.try_submit("nas", second).unwrap();
+    assert!(wait_until(Duration::from_secs(2), || hung_fs
+        .hanging_count()
+        >= 2));
+    // Both readers are hung and the queue is empty. The next submit fills
+    // queue_limit 1; the one after that must report busy without waiting.
+    let fill = write_file(&dir, "fill.bin", b"cccccccccccccccccccc");
+    assert_eq!(pool.try_submit("nas", fill), Ok(()));
+    let overflow = write_file(&dir, "overflow.bin", b"dddddddddddddddddddd");
+    let started = Instant::now();
+    let busy = pool.try_submit("nas", overflow);
+    let waited = started.elapsed();
     hung_fs.release_hangs();
     pool.shutdown();
-    assert!(busy, "a full queue must report busy instead of blocking");
+    assert_eq!(
+        busy,
+        Err(SubmitError::Busy),
+        "a full queue must report busy instead of blocking"
+    );
+    assert!(
+        waited < Duration::from_millis(200),
+        "try_submit must not wait on a full queue, waited {waited:?}"
+    );
 }
 
 #[test]
