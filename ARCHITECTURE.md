@@ -72,7 +72,7 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 - After a rename or create, the parent directory is flushed where the OS allows it.
 - Device queries run with a two-second timeout so a dead network mount cannot block the caller.
 - `FileSystem::open_read` opens a regular file for sequential reads. Analysis uses 1 MB blocks so cancel can stop within one block. `FaultFs` can hang an open or a single block.
-- Device capability bits now include spinning disk and solid-state. Linux reads `/sys/.../queue/rotational`. macOS uses `DKIOCISSOLIDSTATE`. Windows uses `StorageDeviceSeekPenaltyProperty`. When the OS does not say, the worker layer treats the device as unknown.
+- Device capability bits now include spinning disk and solid-state. Linux reads `/sys/.../queue/rotational`. macOS maps a partition such as `disk1s2` to the whole disk `disk1`, then uses `DKIOCISSOLIDSTATE`. Windows uses `StorageDeviceSeekPenaltyProperty`; `IncursSeekPenalty` is a boolean. When the OS does not say, the worker layer treats the device as unknown.
 
 `history.read_only_max_rows` is now a config field, default 10,000. Cleanup of old rows still waits for the idle engine.
 

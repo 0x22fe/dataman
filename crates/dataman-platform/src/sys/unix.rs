@@ -534,24 +534,32 @@ fn linux_rotational(source: &str) -> Option<bool> {
     None
 }
 
-#[cfg(target_os = "macos")]
-fn macos_rotational(source: &str) -> Option<bool> {
+/// Whole-disk name for a macOS source such as `/dev/disk1s2`.
+///
+/// Partition slices share the parent disk's media type, so the ioctl runs on
+/// `disk1` rather than `disk1s2`.
+#[cfg(any(target_os = "macos", test))]
+fn macos_whole_disk_name(source: &str) -> Option<String> {
     let name = source.strip_prefix("/dev/")?;
-    let disk = if let Some(index) = name.find('s') {
+    if let Some(index) = name.find('s') {
         // disk1s2 -> disk1
-        if name.starts_with("disk") {
-            let rest = &name[4..];
+        if let Some(rest) = name.strip_prefix("disk") {
             if let Some(s) = rest.find('s') {
-                format!("disk{}", &rest[..s])
+                Some(format!("disk{}", &rest[..s]))
             } else {
-                name.to_string()
+                Some(name.to_string())
             }
         } else {
-            name[..index].to_string()
+            Some(name[..index].to_string())
         }
     } else {
-        name.to_string()
-    };
+        Some(name.to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_rotational(source: &str) -> Option<bool> {
+    let disk = macos_whole_disk_name(source)?;
     let path = format!("/dev/{disk}");
     let c_path = CString::new(path).ok()?;
     // SAFETY: opening a disk device for ioctl; failure is reported as unknown.
@@ -585,3 +593,25 @@ fn c_string(path: &Path) -> Result<CString, PlatformError> {
 
 #[allow(dead_code)]
 fn _os_str(_: &OsStr) {}
+
+#[cfg(test)]
+mod tests {
+    use super::macos_whole_disk_name;
+
+    #[test]
+    fn macos_partition_maps_to_the_whole_disk() {
+        assert_eq!(
+            macos_whole_disk_name("/dev/disk1s2").as_deref(),
+            Some("disk1")
+        );
+        assert_eq!(
+            macos_whole_disk_name("/dev/disk1").as_deref(),
+            Some("disk1")
+        );
+        assert_eq!(
+            macos_whole_disk_name("/dev/disk12s3").as_deref(),
+            Some("disk12")
+        );
+        assert_eq!(macos_whole_disk_name("disk1s2"), None);
+    }
+}

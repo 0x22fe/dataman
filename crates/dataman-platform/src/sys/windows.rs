@@ -346,7 +346,7 @@ fn seek_penalty(root: &Path) -> Option<bool> {
     if ok == 0 {
         return None;
     }
-    Some(descriptor.IncursSeekPenalty != 0)
+    Some(descriptor.IncursSeekPenalty)
 }
 
 fn drive_root(path: &Path) -> Result<PathBuf, PlatformError> {
