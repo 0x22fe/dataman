@@ -499,6 +499,141 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
 }
 
 #[test]
+fn watch_holds_back_a_moved_file_and_runs_the_rest() {
+    let data = temp_dir("watch-moved-data");
+    let tree = temp_dir("watch-moved-tree");
+    let store = open_store(&data);
+    let a = tree.join("a.txt");
+    let b = tree.join("b.txt");
+    let a2 = tree.join("a2.txt");
+    let b2 = tree.join("b2.txt");
+    let moved = tree.join("a-moved.txt");
+    fs::write(&a, b"aaa").unwrap();
+    fs::write(&b, b"bbb").unwrap();
+    let shown = create_plan(
+        &store,
+        &RealFs::new(),
+        CreatePlanRequest {
+            kind: PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::Rename,
+                    old_path: Some(a.clone()),
+                    new_path: Some(a2.clone()),
+                    keeper_path: None,
+                },
+                PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::Rename,
+                    old_path: Some(b.clone()),
+                    new_path: Some(b2.clone()),
+                    keeper_path: None,
+                },
+            ],
+            allow_application: false,
+            watch_folders: true,
+            source: OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = approve_plan(
+        &store,
+        Some(&shown.id),
+        ApprovalChannel::Cli,
+        OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    fs::rename(&a, &moved).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let report = commit_plan(
+        &store,
+        Arc::new(RealFs::new()),
+        request_commit(&shown.id, &approved.digest),
+        &CommitControl::new(),
+    )
+    .unwrap();
+    assert!(!a.exists());
+    assert!(moved.exists());
+    assert_eq!(fs::read(&moved).unwrap(), b"aaa");
+    assert!(!a2.exists());
+    assert!(!b.exists());
+    assert_eq!(fs::read(&b2).unwrap(), b"bbb");
+    assert!(report.files_skipped >= 1);
+}
+
+#[test]
+fn watch_holds_back_a_deleted_file_and_runs_the_rest() {
+    let data = temp_dir("watch-deleted-data");
+    let tree = temp_dir("watch-deleted-tree");
+    let store = open_store(&data);
+    let a = tree.join("a.txt");
+    let b = tree.join("b.txt");
+    let a2 = tree.join("a2.txt");
+    let b2 = tree.join("b2.txt");
+    fs::write(&a, b"aaa").unwrap();
+    fs::write(&b, b"bbb").unwrap();
+    let shown = create_plan(
+        &store,
+        &RealFs::new(),
+        CreatePlanRequest {
+            kind: PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::Rename,
+                    old_path: Some(a.clone()),
+                    new_path: Some(a2.clone()),
+                    keeper_path: None,
+                },
+                PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::Rename,
+                    old_path: Some(b.clone()),
+                    new_path: Some(b2.clone()),
+                    keeper_path: None,
+                },
+            ],
+            allow_application: false,
+            watch_folders: true,
+            source: OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = approve_plan(
+        &store,
+        Some(&shown.id),
+        ApprovalChannel::Cli,
+        OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    fs::remove_file(&a).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    let report = commit_plan(
+        &store,
+        Arc::new(RealFs::new()),
+        request_commit(&shown.id, &approved.digest),
+        &CommitControl::new(),
+    )
+    .unwrap();
+    assert!(!a.exists());
+    assert!(!a2.exists());
+    assert!(!b.exists());
+    assert_eq!(fs::read(&b2).unwrap(), b"bbb");
+    assert!(report.files_skipped >= 1);
+}
+
+#[test]
 fn dropped_watch_events_still_caught_by_recheck() {
     let data = temp_dir("drop-watch-data");
     let tree = temp_dir("drop-watch-tree");
