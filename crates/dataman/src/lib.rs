@@ -1,7 +1,7 @@
 //! Shared entry points for the `dataman` binary.
 //!
-//! The binary crate owns CLI parsing. Later pull requests will keep front-end
-//! dispatch here and leave file and database work to the engine crates.
+//! The binary crate owns CLI parsing. Catalog and device commands call the
+//! engine. Later pull requests keep front-end dispatch here.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

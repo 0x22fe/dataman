@@ -8,6 +8,11 @@ use std::time::{Duration, Instant};
 use dataman_model::{DeviceClass, IssueCode, ScanState, StoredPath};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::catalog_index::{
+    ContentInsert, DirectoryRow, EntryAnalysis, EntryRow, ScanRootRow, ScanUpdate,
+    apply_entry_analysis, insert_content, insert_scan_root, mark_directory_listed,
+    mark_unseen_in_directory, update_scan, upsert_directory, upsert_entry, upsert_mime,
+};
 use crate::error::StoreError;
 use crate::sqlite::{
     CATALOG_SCHEMA_VERSION, DatabaseKind, apply_schema, database_file_exists, db_error, now_ms,
@@ -100,6 +105,34 @@ pub enum CatalogWrite {
     InsertScan(ScanInsert),
     /// Insert one issue.
     InsertIssue(IssueRow),
+    /// Record a scan root.
+    InsertScanRoot(ScanRootRow),
+    /// Update scan state and counters.
+    UpdateScan(ScanUpdate),
+    /// Insert or update a directory.
+    UpsertDirectory(DirectoryRow),
+    /// Mark a folder as fully listed by `scan_id`.
+    MarkDirectoryListed {
+        /// Directory id.
+        directory_id: i64,
+        /// Scan that finished listing the folder.
+        scan_id: i64,
+    },
+    /// Insert or update one file name.
+    UpsertEntry(EntryRow),
+    /// Insert a MIME name.
+    UpsertMime(String),
+    /// Insert content, or return the existing row for the same hash.
+    InsertContent(ContentInsert),
+    /// Attach analysis to an entry.
+    ApplyEntryAnalysis(EntryAnalysis),
+    /// Mark names in one folder that this scan did not see as missing.
+    MarkUnseenInDirectory {
+        /// Folder that was listed.
+        directory_id: i64,
+        /// Scan that listed the folder.
+        scan_id: i64,
+    },
 }
 
 impl CatalogWrite {
@@ -267,8 +300,8 @@ impl Drop for CatalogDb {
 
 /// Read-only catalog connection.
 pub struct CatalogReader {
-    path: PathBuf,
-    connection: Connection,
+    pub(crate) path: PathBuf,
+    pub(crate) connection: Connection,
 }
 
 impl CatalogReader {
@@ -521,6 +554,21 @@ fn apply_catalog_write(
         CatalogWrite::UpsertDevice(row) => upsert_device(connection, path, row),
         CatalogWrite::InsertScan(row) => insert_scan(connection, path, row),
         CatalogWrite::InsertIssue(row) => insert_issue(connection, path, row),
+        CatalogWrite::InsertScanRoot(row) => insert_scan_root(connection, path, row),
+        CatalogWrite::UpdateScan(row) => update_scan(connection, path, row),
+        CatalogWrite::UpsertDirectory(row) => upsert_directory(connection, path, row),
+        CatalogWrite::MarkDirectoryListed {
+            directory_id,
+            scan_id,
+        } => mark_directory_listed(connection, path, *directory_id, *scan_id),
+        CatalogWrite::UpsertEntry(row) => upsert_entry(connection, path, row),
+        CatalogWrite::UpsertMime(name) => upsert_mime(connection, path, name),
+        CatalogWrite::InsertContent(row) => insert_content(connection, path, row),
+        CatalogWrite::ApplyEntryAnalysis(row) => apply_entry_analysis(connection, path, row),
+        CatalogWrite::MarkUnseenInDirectory {
+            directory_id,
+            scan_id,
+        } => mark_unseen_in_directory(connection, path, *directory_id, *scan_id),
     }
 }
 

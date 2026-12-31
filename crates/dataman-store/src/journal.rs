@@ -616,6 +616,28 @@ impl JournalReader {
         Ok(sql.to_ascii_uppercase().contains("STRICT"))
     }
 
+    /// Latest interrupted operation for `command`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn latest_interrupted(
+        &self,
+        command: dataman_model::OperationCommand,
+    ) -> Result<Option<i64>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT id FROM operation WHERE command = ?1 AND status = ?2 ORDER BY id DESC LIMIT 1",
+                params![
+                    command.code(),
+                    dataman_model::OperationStatus::Interrupted.code()
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| db_error(&self.path, error))
+    }
+
     /// Count operations.
     ///
     /// # Errors

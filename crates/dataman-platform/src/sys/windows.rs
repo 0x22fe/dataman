@@ -66,6 +66,7 @@ pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {
         kind,
         size,
         mtime_ns,
+        ctime_ns: None,
         file_id: Some(FileId::from_windows(
             u64::from(info.dwVolumeSerialNumber),
             file_index,

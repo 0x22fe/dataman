@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, and the worker layer that analyzes files in one read pass. Catalog, deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, and the `catalog` and `devices` commands. Deduplicate, organize and the other commands land in later pull requests.
 
 ## Install
 
@@ -28,13 +28,14 @@ When releases exist, unsigned binaries will be published for x64 and arm64 on Li
 
 ## First catalog
 
-The `catalog` command is not in this build yet. After it lands, a first run will look like:
-
 ```text
 dataman catalog ~/Documents
+dataman devices
 ```
 
-Until then, the binary answers `--version` and `--help`, and with no arguments prints a short foundation message:
+`dataman catalog` lists names and metadata, then reads file contents once. Unchanged files are skipped on the next run. A killed scan continues with `dataman catalog --resume`. Online-only cloud files are recorded from metadata and are never downloaded. `--archives` defaults to off. `--live` is not available yet. `--metadata-only` records names without reading contents. `--json` writes English JSON.
+
+With no arguments the binary still prints a short foundation message. The TUI lands later.
 
 ```text
 dataman --version
@@ -44,7 +45,7 @@ dataman --lang fr
 
 ## Common tasks
 
-Later pull requests add `stats`, `find`, `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
+`catalog` and `devices` are in this build. Later pull requests add `stats`, `find`, `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
 
 ## History and undo
 

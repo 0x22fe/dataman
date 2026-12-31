@@ -12,6 +12,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod catalog;
+mod catalog_index;
 mod data_dir;
 mod error;
 mod journal;
@@ -25,6 +26,10 @@ mod store;
 pub use catalog::{
     CATALOG_BATCH_INTERVAL, CATALOG_BATCH_ROWS, CatalogDb, CatalogOptions, CatalogReader,
     CatalogWrite, DeviceRow, IssueRow, ScanInsert,
+};
+pub use catalog_index::{
+    CatalogSnapshot, ContentInsert, DirectoryRow, EntryAnalysis, EntryRow, PendingEntry,
+    ScanRootRow, ScanRow, ScanUpdate, SnapshotFile, StoredEntry,
 };
 pub use data_dir::{DataDir, DataDirError};
 pub use error::StoreError;

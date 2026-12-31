@@ -69,11 +69,15 @@ fn meta_from_stat(path: &Path, stat: &libc::stat) -> FileMeta {
     let mtime_ns = i128::from(stat.st_mtime)
         .saturating_mul(1_000_000_000)
         .saturating_add(mtime_nsec(stat));
+    let ctime_ns = i128::from(stat.st_ctime)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ctime_nsec(stat));
     FileMeta {
         path: path.to_path_buf(),
         kind,
         size: u64::try_from(stat.st_size).unwrap_or(0),
         mtime_ns: Some(mtime_ns),
+        ctime_ns: Some(ctime_ns),
         file_id: Some(FileId::from_unix(
             widen_u64(stat.st_dev),
             widen_u64(stat.st_ino),
@@ -88,13 +92,21 @@ fn meta_from_stat(path: &Path, stat: &libc::stat) -> FileMeta {
 }
 
 fn mtime_nsec(stat: &libc::stat) -> i128 {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         i128::from(stat.st_mtime_nsec)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        i128::from(stat.st_mtime_nsec)
+        let _ = stat;
+        0
+    }
+}
+
+fn ctime_nsec(stat: &libc::stat) -> i128 {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        i128::from(stat.st_ctime_nsec)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {

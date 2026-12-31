@@ -28,6 +28,8 @@ pub struct FileMeta {
     pub size: u64,
     /// Modified time in nanoseconds since the Unix epoch, if the OS reports it.
     pub mtime_ns: Option<i128>,
+    /// Status-change time in nanoseconds since the Unix epoch, if the OS reports it.
+    pub ctime_ns: Option<i128>,
     /// Identity of this file, when the OS reports one.
     pub file_id: Option<FileId>,
     /// Number of names for this file, when known.
