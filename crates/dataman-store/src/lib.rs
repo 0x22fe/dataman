@@ -4,7 +4,8 @@
 //! operation and every file change. Each database has one writer thread.
 //! Readers use separate connections. A damaged catalog is offered for rebuild.
 //! A damaged journal is kept, the last backup is restored, and file changes
-//! stop until the restored history is compared with the disk.
+//! stop until the restored history is compared with the disk. The platform
+//! layer records what is on disk; recovery decisions wait for the plan engine.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -40,3 +41,4 @@ pub use sqlite::{MIN_SQLITE_VERSION, sqlite_version_ok};
 pub use store::{CatalogHealth, Store};
 
 pub use dataman_model;
+pub use dataman_platform;

@@ -626,6 +626,41 @@ impl JournalReader {
             .query_row("SELECT COUNT(*) FROM operation", [], |row| row.get(0))
             .map_err(|error| db_error(&self.path, error))
     }
+
+    /// Every file-change row, for a disk comparison after journal restore.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn all_file_changes(&self) -> Result<Vec<FileChangeRow>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id, plan_id, operation_id, sequence, kind, state, old_path, new_path, undo_state
+                 FROM file_change ORDER BY id",
+            )
+            .map_err(|error| db_error(&self.path, error))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(FileChangeRow {
+                    id: row.get(0)?,
+                    plan_id: row.get(1)?,
+                    operation_id: row.get(2)?,
+                    sequence: row.get(3)?,
+                    kind: row.get(4)?,
+                    state: row.get(5)?,
+                    old_path: row.get(6)?,
+                    new_path: row.get(7)?,
+                    undo_state: row.get(8)?,
+                })
+            })
+            .map_err(|error| db_error(&self.path, error))?;
+        let mut changes = Vec::new();
+        for row in rows {
+            changes.push(row.map_err(|error| db_error(&self.path, error))?);
+        }
+        Ok(changes)
+    }
 }
 
 fn inspect_journal(path: &Path) -> Result<(), StoreError> {

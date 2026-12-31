@@ -5,6 +5,7 @@ members = [
     "crates/dataman-locale",
     "crates/dataman-log",
     "crates/dataman-model",
+    "crates/dataman-platform",
     "crates/dataman-store",
     "xtask",
 ]
@@ -24,8 +25,10 @@ clap = { version = "4.6.10", features = ["derive"] }
 dataman-locale = { path = "crates/dataman-locale", version = "0.1.0" }
 dataman-log = { path = "crates/dataman-log", version = "0.1.0" }
 dataman-model = { path = "crates/dataman-model", version = "0.1.0" }
+dataman-platform = { path = "crates/dataman-platform", version = "0.1.0" }
 dataman-store = { path = "crates/dataman-store", version = "0.1.0" }
 flate2 = "1.2.0"
+libc = "0.2.192"
 fluent-syntax = "0.12.0"
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }
 i18n-embed-fl = "0.10.1"

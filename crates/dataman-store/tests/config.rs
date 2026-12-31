@@ -227,6 +227,29 @@ fn odd_path() -> StoredPath {
 }
 
 #[test]
+fn data_folder_exclusion_uses_file_identity() {
+    let data = DataDir::open_at(temp_dir().join("dataman")).unwrap();
+    let exclusion = data.exclusion().unwrap();
+    assert!(
+        exclusion
+            .excludes(&dataman_platform::RealFs::new(), data.root())
+            .unwrap()
+    );
+}
+
+#[test]
+fn unc_and_network_paths_are_refused_when_detectable() {
+    #[cfg(windows)]
+    {
+        let error = DataDir::open_at(r"\\localhost\share\dataman").unwrap_err();
+        match error {
+            dataman_store::DataDirError::NetworkDrive { .. } => {}
+            other => panic!("expected network refusal, got {other}"),
+        }
+    }
+}
+
+#[test]
 fn save_json_creates_parent_directories() {
     let dir = temp_dir();
     let path = dir.join("nested").join("config.json");

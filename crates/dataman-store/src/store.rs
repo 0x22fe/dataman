@@ -3,10 +3,13 @@
 use std::fs;
 use std::path::PathBuf;
 
+use dataman_model::StoredPath;
+use dataman_platform::{DiskComparison, FileSystem, RealFs, RecordedPath, compare_recorded_change};
+
 use crate::catalog::{CatalogDb, CatalogOptions};
 use crate::data_dir::DataDir;
 use crate::error::StoreError;
-use crate::journal::{JournalDb, JournalOpen};
+use crate::journal::{FileChangeRow, JournalDb, JournalOpen};
 use crate::sqlite::{shm_path, wal_path};
 
 /// Health of the catalog after [`Store::open`].
@@ -28,6 +31,7 @@ pub struct Store {
     catalog_health: CatalogHealth,
     journal: JournalDb,
     catalog_options: CatalogOptions,
+    disk_comparison: Option<DiskComparison>,
 }
 
 impl Store {
@@ -61,12 +65,18 @@ impl Store {
                 Err(error) => return Err(error),
             };
         let journal = JournalDb::open(data_dir.journal_path(), data_dir.backups_path())?;
+        let disk_comparison = if journal.open_status().needs_disk_comparison {
+            Some(compare_journal_with_disk(&journal)?)
+        } else {
+            None
+        };
         Ok(Self {
             data_dir,
             catalog,
             catalog_health,
             journal,
             catalog_options,
+            disk_comparison,
         })
     }
 
@@ -107,6 +117,15 @@ impl Store {
         &self.journal
     }
 
+    /// Disk comparison after a journal restore, when one was needed.
+    ///
+    /// This records what the platform layer can see. Recovery decisions still
+    /// belong to the plan engine.
+    #[must_use]
+    pub fn disk_comparison(&self) -> Option<&DiskComparison> {
+        self.disk_comparison.as_ref()
+    }
+
     /// Delete a damaged catalog and create an empty one.
     ///
     /// # Errors
@@ -128,4 +147,52 @@ impl Store {
         self.catalog_health = CatalogHealth::Ok;
         Ok(())
     }
+}
+
+fn compare_journal_with_disk(journal: &JournalDb) -> Result<DiskComparison, StoreError> {
+    let reader = journal.reader()?;
+    let rows = reader.all_file_changes()?;
+    let fs = RealFs::new();
+    let mut changes = Vec::new();
+    for row in rows {
+        changes.push(compare_row(&fs, &row)?);
+    }
+    Ok(DiskComparison { changes })
+}
+
+fn compare_row(
+    fs: &dyn FileSystem,
+    row: &FileChangeRow,
+) -> Result<dataman_platform::ChangeObservation, StoreError> {
+    let old = recorded_path(row.old_path.as_deref())?;
+    let new = recorded_path(row.new_path.as_deref())?;
+    compare_recorded_change(fs, row.id, old.as_ref(), new.as_ref()).map_err(|error| {
+        StoreError::Database {
+            path: PathBuf::from("disk-comparison"),
+            message: error.to_string(),
+        }
+    })
+}
+
+fn recorded_path(bytes: Option<&[u8]>) -> Result<Option<RecordedPath>, StoreError> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let stored =
+        StoredPath::from_stored_bytes(bytes.to_vec()).map_err(|error| StoreError::Invalid {
+            path: PathBuf::from("journal"),
+            location: "file_change.path".to_string(),
+            message: error.to_string(),
+        })?;
+    let path = stored.to_path_buf().map_err(|error| StoreError::Invalid {
+        path: PathBuf::from("journal"),
+        location: "file_change.path".to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(Some(RecordedPath {
+        path,
+        file_id: None,
+        size: None,
+        mtime_ns: None,
+    }))
 }

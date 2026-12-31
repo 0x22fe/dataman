@@ -1,0 +1,38 @@
+//! Per-OS file layer for dataman.
+//!
+//! All file access goes through [`FileSystem`]. Tests swap in [`FaultFs`], which
+//! can fail, hang or report a crash at any step. Only this crate may use
+//! `unsafe`, and only in the OS backends.
+
+#![deny(unsafe_code)]
+#![deny(missing_docs)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod compare;
+mod device;
+mod error;
+mod exclude;
+mod fault;
+mod fs;
+mod identity;
+mod meta;
+mod real;
+mod sys;
+mod timeout;
+mod trash;
+
+pub use compare::{
+    ChangeObservation, DiskComparison, PathObservation, RecordedPath, compare_recorded_change,
+    observe_path, path_exists,
+};
+pub use device::{DeviceInfo, fs_ignores_case, fs_lacks_hard_links, is_network_fs};
+pub use error::PlatformError;
+pub use exclude::DataFolderExclusion;
+pub use fault::{Fault, FaultFs, FaultKind, FsOp, wait_until};
+pub use fs::FileSystem;
+pub use identity::FileId;
+pub use meta::{DirEntry, FileKind, FileMeta, TrashReceipt};
+pub use real::{RealFs, path_is_network};
+pub use timeout::{DEVICE_QUERY_TIMEOUT, with_timeout};
+
+pub use dataman_model;

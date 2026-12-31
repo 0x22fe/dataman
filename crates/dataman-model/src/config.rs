@@ -108,6 +108,12 @@ impl Config {
                 "must be between 0 and 1".to_string(),
             ));
         }
+        if self.history.read_only_max_rows == 0 {
+            return Err((
+                "history.read_only_max_rows".to_string(),
+                "must be greater than 0".to_string(),
+            ));
+        }
         if self.logs.max_days == 0 {
             return Err((
                 "logs.max_days".to_string(),
@@ -357,6 +363,13 @@ pub struct HistoryConfig {
     pub detail_max_bytes: u64,
     /// Days to keep read-only operations.
     pub read_only_days: u64,
+    /// Maximum number of read-only operations to keep.
+    #[serde(default = "default_read_only_max_rows")]
+    pub read_only_max_rows: u64,
+}
+
+fn default_read_only_max_rows() -> u64 {
+    10_000
 }
 
 impl Default for HistoryConfig {
@@ -365,6 +378,7 @@ impl Default for HistoryConfig {
             detail_days: 365,
             detail_max_bytes: 2_147_483_648,
             read_only_days: 90,
+            read_only_max_rows: 10_000,
         }
     }
 }
@@ -525,7 +539,7 @@ mod tests {
                 "units": { "always": [], "never": [] }
               },
               "removal": { "default": "trash" },
-              "history": { "detail_days": 365, "detail_max_bytes": 2147483648u64, "read_only_days": 90 },
+              "history": { "detail_days": 365, "detail_max_bytes": 2147483648u64, "read_only_days": 90, "read_only_max_rows": 10000 },
               "logs": { "level": "info", "max_days": 30, "max_total_bytes": 209715200 },
               "secrets": { "auto_lock_minutes": 15 },
               "ffmpeg": { "path": null, "suggest": true },
