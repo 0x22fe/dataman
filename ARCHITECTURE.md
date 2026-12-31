@@ -282,6 +282,8 @@ The hook therefore tests exactly what is being committed, not unfinished edits l
 
 Linux and macOS need the hook's executable bit, which is stored in the repository. On Windows, Git's bundled shell runs the hook.
 
+`cargo xtask verify-hook` clones the repository into a temporary folder, so that clone starts with an empty `target/hook-target`. After `dataman-tui` added ratatui and crossterm, a cold Windows compile of that directory no longer fits in the five-minute hook limit. The self-test therefore compiles the clone's staged snapshot into `target/hook-target` first, using the same paths the hook uses. The timed hook still runs format, Clippy, the full build, nextest and doc tests. The five-minute limit is unchanged.
+
 ## CI
 
 Every pull request runs:
@@ -292,7 +294,7 @@ Every pull request runs:
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
 - ignored analysis benchmarks on Linux x64, which fail if throughput drops below 1 MB/s
 - preview release binaries of `dataman` for the six targets, kept as CI artifacts
-- `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
+- `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. The self-test warms the clone's `target/hook-target` before the timed hook. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
 
 The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.
 

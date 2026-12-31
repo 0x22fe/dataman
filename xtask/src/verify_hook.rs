@@ -21,6 +21,11 @@ pub fn run() -> Result<(), String> {
     clone_repo(&root, &clone)?;
     configure_git(&clone)?;
     setup_in(&clone)?;
+    // The clone starts with an empty `target/hook-target`. The TUI crates make a
+    // cold Windows compile of that directory run past the five-minute hook
+    // limit, so fill the same snapshot and target directory the hook uses
+    // before the timed runs. The hook still lints, builds and tests.
+    warm_hook_target(&clone)?;
 
     // A clean staged tree must pass.
     hook_in(&clone)?;
@@ -94,6 +99,73 @@ fn setup_in(clone: &Path) -> Result<(), String> {
 
 fn hook_in(clone: &Path) -> Result<(), String> {
     cargo_xtask(clone, &["hook"])
+}
+
+/// Compile the staged snapshot into `target/hook-target` before the timed hook.
+///
+/// The hook always builds `target/hook-src` into `target/hook-target`. Warming
+/// those same paths lets the later five-minute hook run stay incremental.
+fn warm_hook_target(clone: &Path) -> Result<(), String> {
+    let snapshot = snapshot::sync_index(clone)?;
+    let target_dir = snapshot::hook_target_dir(clone);
+    fs::create_dir_all(&target_dir).map_err(|error| error.to_string())?;
+    let target_dir_str = target_dir
+        .to_str()
+        .ok_or_else(|| "hook target directory is not valid UTF-8".to_string())?
+        .to_string();
+    let env = [
+        ("CARGO_TARGET_DIR", target_dir_str.as_str()),
+        ("CARGO_NET_OFFLINE", "true"),
+        ("CARGO_TERM_COLOR", "always"),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(20 * 60);
+    eprintln!(
+        "hook self-test: warming {} from {}",
+        target_dir.display(),
+        snapshot.display()
+    );
+    warm_step(
+        &snapshot,
+        "lints",
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--offline",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        deadline,
+        &env,
+    )?;
+    warm_step(
+        &snapshot,
+        "build",
+        &["build", "--workspace", "--all-targets", "--offline"],
+        deadline,
+        &env,
+    )?;
+    warm_step(
+        &snapshot,
+        "doc tests",
+        &["test", "--workspace", "--doc", "--offline", "--no-run"],
+        deadline,
+        &env,
+    )?;
+    Ok(())
+}
+
+fn warm_step(
+    dir: &Path,
+    label: &str,
+    args: &[&str],
+    deadline: Instant,
+    env: &[(&str, &str)],
+) -> Result<(), String> {
+    eprintln!("hook self-test: {label}");
+    process::run_inherited(dir, "cargo", args, deadline, env)
+        .map_err(|error| format!("hook self-test warm {label} failed: {error}"))
 }
 
 fn cargo_xtask(clone: &Path, args: &[&str]) -> Result<(), String> {
