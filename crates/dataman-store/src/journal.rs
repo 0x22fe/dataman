@@ -277,7 +277,30 @@ enum JournalMsg {
     Recover {
         reply: mpsc::Sender<Result<u64, StoreError>>,
     },
+    SaveWizard {
+        command: i64,
+        step: i64,
+        answers_json: String,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    ClearWizard {
+        command: i64,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
     Shutdown,
+}
+
+/// Unfinished wizard answers saved for resume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WizardRow {
+    /// Wizard command code.
+    pub command: i64,
+    /// Current step.
+    pub step: i64,
+    /// Answers as JSON.
+    pub answers_json: String,
+    /// Last update time in milliseconds.
+    pub updated_ms: i64,
 }
 
 /// Open journal database.
@@ -503,6 +526,45 @@ impl JournalDb {
         reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
     }
 
+    /// Save unfinished wizard answers for `command`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the row cannot be saved.
+    pub fn save_wizard(
+        &self,
+        command: i64,
+        step: i64,
+        answers_json: String,
+    ) -> Result<(), StoreError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.writer
+            .send(JournalMsg::SaveWizard {
+                command,
+                step,
+                answers_json,
+                reply: reply_tx,
+            })
+            .map_err(|_| StoreError::WriterStopped)?;
+        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+    }
+
+    /// Drop saved wizard answers for `command`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the row cannot be deleted.
+    pub fn clear_wizard(&self, command: i64) -> Result<(), StoreError> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.writer
+            .send(JournalMsg::ClearWizard {
+                command,
+                reply: reply_tx,
+            })
+            .map_err(|_| StoreError::WriterStopped)?;
+        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+    }
+
     /// Mark running operations whose process is gone as interrupted.
     ///
     /// # Errors
@@ -664,6 +726,30 @@ impl JournalReader {
             )
             .map_err(|error| db_error(&self.path, error))?;
         Ok(sql.to_ascii_uppercase().contains("STRICT"))
+    }
+
+    /// Saved wizard answers for `command`, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn wizard(&self, command: i64) -> Result<Option<WizardRow>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT command, step, answers_json, updated_ms FROM wizard
+                 WHERE command = ?1 ORDER BY id DESC LIMIT 1",
+                params![command],
+                |row| {
+                    Ok(WizardRow {
+                        command: row.get(0)?,
+                        step: row.get(1)?,
+                        answers_json: row.get(2)?,
+                        updated_ms: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| db_error(&self.path, error))
     }
 
     /// Latest interrupted operation for `command`, if any.
@@ -1031,6 +1117,23 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
             JournalMsg::Recover { reply } => {
                 let _ = reply.send(recover_interrupted_rows(&connection, &path));
             }
+            JournalMsg::SaveWizard {
+                command,
+                step,
+                answers_json,
+                reply,
+            } => {
+                let _ = reply.send(save_wizard_row(
+                    &connection,
+                    &path,
+                    command,
+                    step,
+                    &answers_json,
+                ));
+            }
+            JournalMsg::ClearWizard { command, reply } => {
+                let _ = reply.send(clear_wizard_row(&connection, &path, command));
+            }
             JournalMsg::Shutdown => break,
         }
     }
@@ -1268,4 +1371,30 @@ fn recover_interrupted_rows(connection: &Connection, path: &Path) -> Result<u64,
             .map_err(|error| db_error(path, error))? as u64;
     }
     Ok(changed)
+}
+
+fn save_wizard_row(
+    connection: &Connection,
+    path: &Path,
+    command: i64,
+    step: i64,
+    answers_json: &str,
+) -> Result<(), StoreError> {
+    connection
+        .execute("DELETE FROM wizard WHERE command = ?1", params![command])
+        .map_err(|error| db_error(path, error))?;
+    connection
+        .execute(
+            "INSERT INTO wizard (command, step, answers_json, updated_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![command, step, answers_json, now_ms()],
+        )
+        .map_err(|error| db_error(path, error))?;
+    Ok(())
+}
+
+fn clear_wizard_row(connection: &Connection, path: &Path, command: i64) -> Result<(), StoreError> {
+    connection
+        .execute("DELETE FROM wizard WHERE command = ?1", params![command])
+        .map_err(|error| db_error(path, error))?;
+    Ok(())
 }

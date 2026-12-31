@@ -10,22 +10,30 @@
 
 mod catalog;
 mod classify;
+mod control;
 mod devices;
 mod error;
 mod find;
 mod glob;
 mod history;
+mod home;
 mod lock;
+mod session;
 mod size;
 mod stats;
 
-pub use catalog::{CatalogReport, CatalogRequest, run_catalog};
+pub use catalog::{CatalogReport, CatalogRequest, run_catalog, run_catalog_with_control};
+pub use control::{CatalogControl, CatalogProgress, CatalogStage, StuckPromptView};
 pub use devices::{DeviceReport, list_devices};
 pub use error::EngineError;
 pub use find::{FindMatch, FindReport, FindRequest, parse_larger, run_find};
 pub use history::{
     HistoryFileChange, HistoryLine, HistoryListReport, HistoryListRequest, HistoryShowReport,
     HistoryShowRequest, list_history, parse_since, reject_prune, reject_undo, show_history,
+};
+pub use home::{HomeSummary, home_summary};
+pub use session::{
+    COMMAND_QUEUE_LIMIT, EngineSession, SessionCommand, SessionSendError, SessionSnapshot,
 };
 pub use size::parse_size;
 pub use stats::{

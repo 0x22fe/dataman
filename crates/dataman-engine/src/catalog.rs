@@ -19,6 +19,7 @@ use dataman_worker::{WorkerConfig, WorkerPool};
 use serde::Serialize;
 
 use crate::classify::{class_for, origin_for, sensitivity_from_header, sensitivity_from_name};
+use crate::control::{CatalogControl, CatalogStage};
 use crate::devices::{finish_read_only_full, start_read_only_resume};
 use crate::error::EngineError;
 use crate::glob::glob_match;
@@ -46,6 +47,10 @@ pub struct CatalogRequest {
     pub metadata_only: bool,
     /// Continue the latest unfinished scan.
     pub resume: bool,
+    /// Include files classified as system content.
+    pub include_system: bool,
+    /// Include files classified as application content.
+    pub include_application: bool,
     /// Front end that started the run.
     pub source: OperationSource,
     /// Application version stored with the scan.
@@ -93,6 +98,21 @@ pub fn run_catalog(
     request: CatalogRequest,
     cancel: &CancelToken,
 ) -> Result<CatalogReport, EngineError> {
+    run_catalog_with_control(store, fs, request, &CatalogControl::new(cancel.clone()))
+}
+
+/// Run a catalog scan and publish progress through `control`.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] when the scan cannot start, is cancelled, or the
+/// catalog cannot be written.
+pub fn run_catalog_with_control(
+    store: &Store,
+    fs: Arc<dyn FileSystem>,
+    request: CatalogRequest,
+    control: &CatalogControl,
+) -> Result<CatalogReport, EngineError> {
     let _lock = CatalogLock::acquire(store.data_dir().root())?;
     let catalog = store.catalog().map_err(|_| EngineError::CatalogDamaged)?;
     let exclusion = store
@@ -122,6 +142,8 @@ pub fn run_catalog(
         "archives": request.archives,
         "metadata_only": request.metadata_only,
         "resume": request.resume,
+        "include_system": request.include_system,
+        "include_application": request.include_application,
     })
     .to_string();
 
@@ -152,10 +174,11 @@ pub fn run_catalog(
         &exclude_globs,
         &exclude_classes,
         &exclusion,
-        cancel,
+        control,
         &config,
         operation_id,
     );
+    control.finish();
 
     match result {
         Ok(report) => {
@@ -208,7 +231,7 @@ fn run_catalog_inner(
     exclude_globs: &[String],
     exclude_classes: &[DeviceClass],
     exclusion: &DataFolderExclusion,
-    cancel: &CancelToken,
+    control: &CatalogControl,
     config: &dataman_model::Config,
     operation_id: Option<i64>,
 ) -> Result<CatalogReport, EngineError> {
@@ -237,7 +260,7 @@ fn run_catalog_inner(
     }))?;
 
     for (root, device) in &roots {
-        if cancel.is_cancelled() {
+        if !control.wait_if_paused() {
             interrupt_scan(catalog, scan_id, &counters)?;
             return Err(EngineError::Interrupted);
         }
@@ -266,7 +289,9 @@ fn run_catalog_inner(
             exclude_classes,
             exclusion,
             request.metadata_only,
-            cancel,
+            request.include_system,
+            request.include_application,
+            control,
             &mut counters,
         ) {
             if matches!(error, EngineError::Interrupted) {
@@ -275,6 +300,15 @@ fn run_catalog_inner(
             return Err(error);
         }
         maybe_update_journal(store, operation_id, &counters, &mut last_journal);
+        control.record(
+            CatalogStage::Listing,
+            u64::try_from(counters.files_seen).unwrap_or(0),
+            u64::try_from(counters.bytes_seen).unwrap_or(0),
+            u64::try_from(counters.files_failed).unwrap_or(0),
+            None,
+            None,
+            None,
+        );
     }
 
     catalog.flush()?;
@@ -286,13 +320,22 @@ fn run_catalog_inner(
         bytes_hashed: counters.bytes_hashed,
         finished: false,
     }))?;
+    control.record(
+        CatalogStage::Analyzing,
+        u64::try_from(counters.files_seen).unwrap_or(0),
+        u64::try_from(counters.bytes_hashed).unwrap_or(0),
+        u64::try_from(counters.files_failed).unwrap_or(0),
+        None,
+        u64::try_from(counters.files_seen).ok(),
+        u64::try_from(counters.bytes_seen).ok(),
+    );
 
     if !request.metadata_only {
         if let Err(error) = analyze_pending(
             catalog,
             fs,
             scan_id,
-            cancel,
+            control,
             config,
             &mut counters,
             store,
@@ -308,7 +351,7 @@ fn run_catalog_inner(
         skip_pending(catalog, scan_id, &mut counters)?;
     }
 
-    if cancel.is_cancelled() {
+    if control.is_cancelled() {
         interrupt_scan(catalog, scan_id, &counters)?;
         return Err(EngineError::Interrupted);
     }
@@ -413,7 +456,9 @@ fn list_root(
     exclude_classes: &[DeviceClass],
     exclusion: &DataFolderExclusion,
     metadata_only: bool,
-    cancel: &CancelToken,
+    include_system: bool,
+    include_application: bool,
+    control: &CatalogControl,
     counters: &mut Counters,
 ) -> Result<(), EngineError> {
     let meta = fs.metadata(root)?;
@@ -463,7 +508,9 @@ fn list_root(
         exclude_classes,
         exclusion,
         metadata_only,
-        cancel,
+        include_system,
+        include_application,
+        control,
         counters,
     )
 }
@@ -481,10 +528,12 @@ fn list_directory(
     exclude_classes: &[DeviceClass],
     exclusion: &DataFolderExclusion,
     metadata_only: bool,
-    cancel: &CancelToken,
+    include_system: bool,
+    include_application: bool,
+    control: &CatalogControl,
     counters: &mut Counters,
 ) -> Result<(), EngineError> {
-    if cancel.is_cancelled() {
+    if !control.wait_if_paused() {
         return Err(EngineError::Interrupted);
     }
     if catalog.reader()?.directory_listed_scan(directory_id)? == Some(scan_id) {
@@ -513,10 +562,18 @@ fn list_directory(
     };
 
     for child in children {
-        if cancel.is_cancelled() {
+        if !control.wait_if_paused() {
             return Err(EngineError::Interrupted);
         }
-        if should_skip(fs, &child.path, exclude_globs, exclude_classes, exclusion)? {
+        if should_skip(
+            fs,
+            &child.path,
+            exclude_globs,
+            exclude_classes,
+            exclusion,
+            include_system,
+            include_application,
+        )? {
             counters.files_skipped += 1;
             continue;
         }
@@ -544,9 +601,20 @@ fn list_directory(
                     exclude_classes,
                     exclusion,
                     metadata_only,
-                    cancel,
+                    include_system,
+                    include_application,
+                    control,
                     counters,
                 )?;
+                control.record(
+                    CatalogStage::Listing,
+                    u64::try_from(counters.files_seen).unwrap_or(0),
+                    u64::try_from(counters.bytes_seen).unwrap_or(0),
+                    u64::try_from(counters.files_failed).unwrap_or(0),
+                    Some(&child.path),
+                    None,
+                    None,
+                );
             }
             FileKind::File | FileKind::Symlink | FileKind::Other => {
                 record_entry(
@@ -559,6 +627,15 @@ fn list_directory(
                     metadata_only,
                     counters,
                 )?;
+                control.record(
+                    CatalogStage::Listing,
+                    u64::try_from(counters.files_seen).unwrap_or(0),
+                    u64::try_from(counters.bytes_seen).unwrap_or(0),
+                    u64::try_from(counters.files_failed).unwrap_or(0),
+                    Some(&child.path),
+                    None,
+                    None,
+                );
             }
         }
     }
@@ -707,6 +784,8 @@ fn should_skip(
     exclude_globs: &[String],
     exclude_classes: &[DeviceClass],
     exclusion: &DataFolderExclusion,
+    include_system: bool,
+    include_application: bool,
 ) -> Result<bool, EngineError> {
     if exclusion.excludes(fs, path).unwrap_or(false) {
         return Ok(true);
@@ -728,6 +807,11 @@ fn should_skip(
         && exclude_classes.contains(&device.class)
     {
         return Ok(true);
+    }
+    match origin_for(path) {
+        Origin::System if !include_system => return Ok(true),
+        Origin::Application if !include_application => return Ok(true),
+        _ => {}
     }
     Ok(false)
 }
@@ -758,7 +842,7 @@ fn analyze_pending(
     catalog: &dataman_store::CatalogDb,
     fs: Arc<dyn FileSystem>,
     scan_id: i64,
-    cancel: &CancelToken,
+    control: &CatalogControl,
     config: &dataman_model::Config,
     counters: &mut Counters,
     store: &Store,
@@ -770,10 +854,11 @@ fn analyze_pending(
         return Ok(());
     }
 
-    let pool = WorkerPool::new(WorkerConfig::from_catalog(
+    let pool = Arc::new(WorkerPool::new(WorkerConfig::from_catalog(
         config.catalog.memory_limit_bytes,
         config.catalog.stuck_read_seconds,
-    ));
+    )));
+    control.set_pool(Arc::clone(&pool));
     let mut devices_added = HashSet::new();
     let mut by_identity: HashMap<Vec<u8>, Vec<dataman_store::PendingEntry>> = HashMap::new();
     let mut singles = Vec::new();
@@ -800,14 +885,15 @@ fn analyze_pending(
         }
         jobs.insert(path.clone(), group.iter().map(|entry| entry.id).collect());
         loop {
-            if cancel.is_cancelled() {
+            if !control.wait_if_paused() {
                 pool.cancel();
                 return Err(EngineError::Interrupted);
             }
             match pool.try_submit(&first.device_key, path.clone()) {
                 Ok(()) => break,
                 Err(dataman_worker::SubmitError::Busy) => {
-                    drain_jobs(catalog, &pool, scan_id, &mut jobs, counters)?;
+                    drain_jobs(catalog, pool.as_ref(), scan_id, &mut jobs, counters)?;
+                    publish_analysis(control, pool.as_ref(), counters);
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(_) => {
@@ -819,16 +905,18 @@ fn analyze_pending(
                 }
             }
         }
-        drain_jobs(catalog, &pool, scan_id, &mut jobs, counters)?;
+        drain_jobs(catalog, pool.as_ref(), scan_id, &mut jobs, counters)?;
+        publish_analysis(control, pool.as_ref(), counters);
         maybe_update_journal(store, operation_id, counters, last_journal);
     }
 
     while !jobs.is_empty() {
-        if cancel.is_cancelled() {
+        if !control.wait_if_paused() {
             pool.cancel();
             return Err(EngineError::Interrupted);
         }
-        drain_jobs(catalog, &pool, scan_id, &mut jobs, counters)?;
+        drain_jobs(catalog, pool.as_ref(), scan_id, &mut jobs, counters)?;
+        publish_analysis(control, pool.as_ref(), counters);
         if !jobs.is_empty() {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -836,7 +924,30 @@ fn analyze_pending(
     }
     catalog.flush()?;
     pool.shutdown();
+    control.clear_pool();
     Ok(())
+}
+
+fn publish_analysis(control: &CatalogControl, pool: &WorkerPool, counters: &Counters) {
+    let progress = pool.progress();
+    let current = progress.current.first();
+    control.record(
+        CatalogStage::Analyzing,
+        progress.files_done,
+        progress.bytes_read,
+        u64::try_from(counters.files_failed).unwrap_or(0),
+        current,
+        u64::try_from(counters.files_seen).ok(),
+        u64::try_from(counters.bytes_seen).ok(),
+    );
+    for result_error in progress
+        .devices
+        .iter()
+        .filter(|device| device.unavailable)
+        .map(|device| format!("{} unavailable", device.label))
+    {
+        control.push_error(result_error);
+    }
 }
 
 fn drain_jobs(

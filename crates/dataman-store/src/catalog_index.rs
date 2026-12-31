@@ -26,6 +26,10 @@ pub struct ScanRow {
     pub bytes_seen: i64,
     /// Bytes hashed.
     pub bytes_hashed: i64,
+    /// Start time in milliseconds.
+    pub started_ms: i64,
+    /// Finish time in milliseconds, if the scan ended.
+    pub finished_ms: Option<i64>,
 }
 
 /// One scan root.
@@ -521,7 +525,8 @@ impl CatalogReader {
     pub fn scan(&self, id: i64) -> Result<Option<ScanRow>, StoreError> {
         self.connection
             .query_row(
-                "SELECT id, state, config_json, files_seen, bytes_seen, bytes_hashed
+                "SELECT id, state, config_json, files_seen, bytes_seen, bytes_hashed,
+                        started_ms, finished_ms
                  FROM scan WHERE id = ?1",
                 params![id],
                 scan_from_row,
@@ -538,8 +543,27 @@ impl CatalogReader {
     pub fn unfinished_scan(&self) -> Result<Option<ScanRow>, StoreError> {
         self.connection
             .query_row(
-                "SELECT id, state, config_json, files_seen, bytes_seen, bytes_hashed
+                "SELECT id, state, config_json, files_seen, bytes_seen, bytes_hashed,
+                        started_ms, finished_ms
                  FROM scan WHERE state IN (0, 1, 3) ORDER BY id DESC LIMIT 1",
+                [],
+                scan_from_row,
+            )
+            .optional()
+            .map_err(|error| db_error(&self.path, error))
+    }
+
+    /// Latest scan that finished, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn latest_complete_scan(&self) -> Result<Option<ScanRow>, StoreError> {
+        self.connection
+            .query_row(
+                "SELECT id, state, config_json, files_seen, bytes_seen, bytes_hashed,
+                        started_ms, finished_ms
+                 FROM scan WHERE state = 2 ORDER BY id DESC LIMIT 1",
                 [],
                 scan_from_row,
             )
@@ -882,6 +906,8 @@ fn scan_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScanRow> {
         files_seen: row.get(3)?,
         bytes_seen: row.get(4)?,
         bytes_hashed: row.get(5)?,
+        started_ms: row.get(6)?,
+        finished_ms: row.get(7)?,
     })
 }
 

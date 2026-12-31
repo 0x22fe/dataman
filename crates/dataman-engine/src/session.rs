@@ -1,0 +1,358 @@
+//! Background session used by the TUI.
+//!
+//! Commands go through a bounded queue. The UI never waits to send: a full
+//! queue is busy. Progress is one slot that workers overwrite.
+
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use dataman_model::OperationSource;
+use dataman_platform::FileSystem;
+use dataman_store::Store;
+use dataman_worker::StuckChoice;
+
+use crate::catalog::{CatalogReport, CatalogRequest, run_catalog_with_control};
+use crate::control::{CatalogControl, CatalogProgress};
+use crate::devices::{DeviceReport, list_devices};
+use crate::error::EngineError;
+use crate::history::{HistoryListReport, HistoryListRequest, list_history};
+use crate::home::{HomeSummary, home_summary};
+use crate::stats::{StatsReport, StatsRequest, run_stats};
+
+/// Bound on the UI-to-engine command queue.
+pub const COMMAND_QUEUE_LIMIT: usize = 8;
+
+/// Work the TUI can start.
+#[derive(Debug, Clone)]
+pub enum SessionCommand {
+    /// Reload the home summary.
+    LoadHome,
+    /// List devices for the catalog wizard.
+    LoadDevices,
+    /// Save catalog wizard answers.
+    SaveWizard {
+        /// Current step.
+        step: i64,
+        /// Answers JSON.
+        answers_json: String,
+    },
+    /// Drop saved catalog wizard answers.
+    ClearWizard,
+    /// Start a catalog run.
+    StartCatalog(CatalogRequest),
+    /// Pause the current catalog.
+    Pause,
+    /// Resume a paused catalog.
+    Resume,
+    /// Cancel the current catalog.
+    Cancel,
+    /// Answer a stuck-read prompt.
+    Stuck {
+        /// Device key or label.
+        device: String,
+        /// User choice.
+        choice: StuckChoice,
+    },
+    /// Load stats for the whole catalog.
+    LoadStats,
+    /// Load read-only history.
+    LoadHistory,
+    /// Stop the session. Hung reads are left behind.
+    Shutdown,
+}
+
+/// Latest results the TUI can draw.
+#[derive(Debug, Clone, Default)]
+pub struct SessionSnapshot {
+    /// Home summary, when loaded.
+    pub home: Option<HomeSummary>,
+    /// Devices, when loaded.
+    pub devices: Option<DeviceReport>,
+    /// Catalog progress.
+    pub progress: CatalogProgress,
+    /// Last catalog report.
+    pub catalog: Option<CatalogReport>,
+    /// Last stats report.
+    pub stats: Option<StatsReport>,
+    /// Last history list.
+    pub history: Option<HistoryListReport>,
+    /// Last error text.
+    pub error: Option<String>,
+    /// True while a command is running.
+    pub busy: bool,
+    /// True when a catalog is running.
+    pub catalog_running: bool,
+}
+
+/// Why a command was not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSendError {
+    /// The command queue is full.
+    Busy,
+    /// The session has stopped.
+    Stopped,
+}
+
+struct Shared {
+    snapshot: Mutex<SessionSnapshot>,
+    control: Mutex<CatalogControl>,
+}
+
+/// Engine session running on its own thread.
+pub struct EngineSession {
+    tx: SyncSender<SessionCommand>,
+    shared: Arc<Shared>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl EngineSession {
+    /// Start a session that owns `store` and `fs`.
+    #[must_use]
+    pub fn start(store: Store, fs: Arc<dyn FileSystem>, app_version: String) -> Self {
+        let (tx, rx) = mpsc::sync_channel(COMMAND_QUEUE_LIMIT);
+        let shared = Arc::new(Shared {
+            snapshot: Mutex::new(SessionSnapshot::default()),
+            control: Mutex::new(CatalogControl::new(dataman_analyze::CancelToken::new())),
+        });
+        let worker_shared = Arc::clone(&shared);
+        let join = thread::Builder::new()
+            .name("dataman-engine".to_string())
+            .spawn(move || session_loop(store, fs, app_version, rx, worker_shared))
+            .ok();
+        Self {
+            tx,
+            shared,
+            join: Mutex::new(join),
+        }
+    }
+
+    /// Queue `command` without waiting. A full queue is [`SessionSendError::Busy`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionSendError`] when the queue is full or the session stopped.
+    pub fn try_send(&self, command: SessionCommand) -> Result<(), SessionSendError> {
+        match self.tx.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(SessionSendError::Busy),
+            Err(TrySendError::Disconnected(_)) => Err(SessionSendError::Stopped),
+        }
+    }
+
+    /// Latest snapshot. Never waits for disk or database work.
+    #[must_use]
+    pub fn snapshot(&self) -> SessionSnapshot {
+        let mut snapshot = self
+            .shared
+            .snapshot
+            .try_lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        if let Ok(control) = self.shared.control.try_lock() {
+            snapshot.progress = control.progress();
+        }
+        snapshot
+    }
+
+    /// Pause without waiting for the command queue.
+    pub fn pause_now(&self) {
+        if let Ok(control) = self.shared.control.try_lock() {
+            control.pause();
+        } else {
+            let _ = self.try_send(SessionCommand::Pause);
+        }
+    }
+
+    /// Resume without waiting for the command queue.
+    pub fn resume_now(&self) {
+        if let Ok(control) = self.shared.control.try_lock() {
+            control.resume();
+        } else {
+            let _ = self.try_send(SessionCommand::Resume);
+        }
+    }
+
+    /// Cancel without waiting for the command queue.
+    pub fn cancel_now(&self) {
+        if let Ok(control) = self.shared.control.try_lock() {
+            control.cancel();
+        } else {
+            let _ = self.try_send(SessionCommand::Cancel);
+        }
+    }
+
+    /// Apply a stuck-read choice without waiting for the command queue.
+    pub fn decide_stuck_now(&self, device: &str, choice: StuckChoice) {
+        if let Ok(control) = self.shared.control.try_lock() {
+            control.decide_stuck(device, choice);
+        } else {
+            let _ = self.try_send(SessionCommand::Stuck {
+                device: device.to_string(),
+                choice,
+            });
+        }
+    }
+}
+
+impl Drop for EngineSession {
+    fn drop(&mut self) {
+        self.cancel_now();
+        let _ = self.tx.try_send(SessionCommand::Shutdown);
+        // Do not join: a stuck read must never hold up quit.
+        if let Ok(mut join) = self.join.lock() {
+            let _ = join.take();
+        }
+    }
+}
+
+fn session_loop(
+    store: Store,
+    fs: Arc<dyn FileSystem>,
+    app_version: String,
+    rx: Receiver<SessionCommand>,
+    shared: Arc<Shared>,
+) {
+    while let Ok(command) = rx.recv() {
+        match command {
+            SessionCommand::Shutdown => break,
+            SessionCommand::Pause => {
+                if let Ok(control) = shared.control.lock() {
+                    control.pause();
+                }
+            }
+            SessionCommand::Resume => {
+                if let Ok(control) = shared.control.lock() {
+                    control.resume();
+                }
+            }
+            SessionCommand::Cancel => {
+                if let Ok(control) = shared.control.lock() {
+                    control.cancel();
+                }
+            }
+            SessionCommand::Stuck { device, choice } => {
+                if let Ok(control) = shared.control.lock() {
+                    control.decide_stuck(&device, choice);
+                }
+            }
+            SessionCommand::LoadHome => {
+                set_busy(&shared, true);
+                match home_summary(&store) {
+                    Ok(home) => update(&shared, |snapshot| {
+                        snapshot.home = Some(home);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::LoadDevices => {
+                set_busy(&shared, true);
+                match list_devices(&store, fs.as_ref(), OperationSource::Tui, &app_version) {
+                    Ok(devices) => update(&shared, |snapshot| {
+                        snapshot.devices = Some(devices);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::SaveWizard { step, answers_json } => {
+                let _ = store.journal().save_wizard(
+                    dataman_model::OperationCommand::Catalog.code(),
+                    step,
+                    answers_json,
+                );
+            }
+            SessionCommand::ClearWizard => {
+                let _ = store
+                    .journal()
+                    .clear_wizard(dataman_model::OperationCommand::Catalog.code());
+            }
+            SessionCommand::StartCatalog(request) => {
+                let control = CatalogControl::new(dataman_analyze::CancelToken::new());
+                if let Ok(mut slot) = shared.control.lock() {
+                    *slot = control.clone();
+                }
+                update(&shared, |snapshot| {
+                    snapshot.catalog_running = true;
+                    snapshot.busy = true;
+                    snapshot.catalog = None;
+                    snapshot.error = None;
+                });
+                let result = run_catalog_with_control(&store, Arc::clone(&fs), request, &control);
+                match result {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.catalog = Some(report);
+                        snapshot.catalog_running = false;
+                    }),
+                    Err(error) => {
+                        set_error(&shared, error);
+                        update(&shared, |snapshot| {
+                            snapshot.catalog_running = false;
+                        });
+                    }
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::LoadStats => {
+                set_busy(&shared, true);
+                match run_stats(
+                    &store,
+                    StatsRequest {
+                        paths: Vec::new(),
+                        by: None,
+                        top: 10,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(stats) => update(&shared, |snapshot| {
+                        snapshot.stats = Some(stats);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::LoadHistory => {
+                set_busy(&shared, true);
+                match list_history(
+                    &store,
+                    HistoryListRequest {
+                        all: true,
+                        command: None,
+                        path: None,
+                        since_ms: None,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(history) => update(&shared, |snapshot| {
+                        snapshot.history = Some(history);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+        }
+    }
+}
+
+fn set_busy(shared: &Shared, busy: bool) {
+    update(shared, |snapshot| snapshot.busy = busy);
+}
+
+fn set_error(shared: &Shared, error: EngineError) {
+    update(shared, |snapshot| {
+        snapshot.error = Some(error.to_string());
+    });
+}
+
+fn update(shared: &Shared, edit: impl FnOnce(&mut SessionSnapshot)) {
+    if let Ok(mut snapshot) = shared.snapshot.lock() {
+        edit(&mut snapshot);
+    }
+}

@@ -1,0 +1,13 @@
+# The UI thread only handles input and draws. Blocking calls are banned here.
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "the UI thread must not block" },
+    { path = "std::thread::JoinHandle::join", reason = "the UI thread must not wait for workers" },
+    { path = "std::sync::mpsc::Receiver::recv", reason = "the UI thread must not wait on a channel" },
+    { path = "std::sync::mpsc::Receiver::recv_timeout", reason = "the UI thread must not wait on a channel" },
+    { path = "std::fs::read", reason = "dataman-tui must not touch files" },
+    { path = "std::fs::read_to_string", reason = "dataman-tui must not touch files" },
+    { path = "std::fs::write", reason = "dataman-tui must not touch files" },
+    { path = "std::fs::File::open", reason = "dataman-tui must not touch files" },
+    { path = "std::fs::read_dir", reason = "dataman-tui must not touch files" },
+    { path = "std::sync::Mutex::lock", reason = "the UI thread must not wait on a lock" },
+]

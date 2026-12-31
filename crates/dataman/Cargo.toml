@@ -12,6 +12,8 @@ publish.workspace = true
 clap.workspace = true
 dataman-engine.workspace = true
 dataman-locale.workspace = true
+dataman-tui.workspace = true
+dataman-worker = { path = "../dataman-worker", version = "0.1.0" }
 dataman-log.workspace = true
 dataman-model.workspace = true
 dataman-platform.workspace = true

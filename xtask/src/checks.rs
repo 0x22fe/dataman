@@ -36,6 +36,7 @@ pub fn run(base: Option<&str>) -> Result<(), String> {
     let root = snapshot::repo_root()?;
     check_translations(&root)?;
     check_crate_boundaries(&root)?;
+    check_tui_blocking(&root)?;
     check_fuzz_targets(&root)?;
     check_architecture(&root, base)?;
     println!("Repository checks passed.");
@@ -284,6 +285,65 @@ fn check_crate_boundaries(root: &Path) -> Result<(), String> {
         "Crate-boundary check: {} workspace member(s).",
         members.len()
     );
+    Ok(())
+}
+
+fn check_tui_blocking(root: &Path) -> Result<(), String> {
+    let tui = root.join("crates").join("dataman-tui");
+    if !tui.exists() {
+        println!("TUI blocking check: dataman-tui is not in this revision yet.");
+        return Ok(());
+    }
+    let forbidden = [
+        "thread::sleep",
+        "JoinHandle",
+        ".recv()",
+        "std::fs::",
+        "rusqlite",
+        "dataman_store",
+        "dataman_platform",
+        "dataman_analyze",
+        "File::open",
+        "read_to_string",
+        "read_dir",
+    ];
+    let src = tui.join("src");
+    let mut files = Vec::new();
+    collect_rs(&src, &mut files)?;
+    for file in files {
+        let source = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        for pattern in forbidden {
+            if source.contains(pattern) {
+                return Err(format!(
+                    "{} contains banned blocking or I/O pattern `{pattern}`",
+                    file.display()
+                ));
+            }
+        }
+    }
+    let clippy = tui.join("clippy.toml");
+    if !clippy.is_file() {
+        return Err(
+            "dataman-tui/clippy.toml is missing; the blocking-call lint must run".to_string(),
+        );
+    }
+    println!("TUI blocking check: dataman-tui has no blocking calls or file access.");
+    Ok(())
+}
+
+fn collect_rs(dir: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs(&path, files)?;
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+            files.push(path);
+        }
+    }
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 8: `stats`, `find`, read-only `history`, and the first preview binaries.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 9: the TUI shell, catalog wizard, progress and stats screens, and the UI stall test.
 
 ## Current state
 
@@ -10,8 +10,9 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find` and read-only `history` call the engine. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
-| `crates/dataman-engine` | Catalog, device listing, stats, find and read-only history. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. Stats and find read the catalog. History reads `journal.db`. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find` and read-only `history` call the engine. With no arguments it opens the TUI when stdin and stdout are terminals. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
+| `crates/dataman-tui` | Screens and wizards. Home, catalog wizard, progress, stats, history, help and the resume offer. No access to files or databases. The UI thread only handles input and draws. |
+| `crates/dataman-engine` | Catalog, device listing, stats, find and read-only history. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. A background session takes TUI commands from a bounded queue and publishes one progress slot. Stats and find read the catalog. History reads `journal.db`. Wizard answers are saved in `journal.db`. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. Catalog writes now include scan roots, directories, entries, content rows and resume queries. |
 | `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. Metadata includes `ctime_ns` on Unix and `allocated` bytes really used on disk. The only crate that may use `unsafe`. |
@@ -182,14 +183,14 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash 
 `dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
 
 - Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
-- Translated: readable CLI output, including the current foundation message, the database warnings, the worker messages for busy, waiting, stuck-read choices, cancel and timeout, and the catalog and device messages. The TUI will use the same crate.
+- Translated: readable CLI output and the TUI, including the database warnings, the worker messages for busy, waiting, stuck-read choices, cancel and timeout, and the catalog, device, stats and history messages.
 - Always English: command names, `--help`, `--version`, JSON, logs and MCP.
 - Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
 - A missing English file or an empty English catalog fails the `dataman-locale` build.
 - `cargo xtask check` fails when a translation is missing or extra, a value name differs, or a plural form is missing.
 - French and Spanish in this revision are real translations. A native speaker should review them before v1.0.
 
-Screen tests in three languages wait for the TUI in PR 9.
+Screen tests draw every TUI screen at 80 by 24 in English, French and Spanish.
 
 ## Catalog and devices
 
@@ -221,7 +222,19 @@ Coverage reports the latest scan, analysis states, and issues from that scan.
 
 Every stats, find and history run, including a rejected undo or prune, is one `operation` row in `journal.db`. If the journal cannot start a read-only command, the command continues with a warning.
 
-Left for later: TUI wizard (PR 9), undo (PR 11), exact dedupe (PR 12), similarity (PR 13), live catalog (PR 21), reading inside archives (PR 18).
+Left for later: undo (PR 11), exact dedupe (PR 12), similarity and previews (PR 13), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19).
+
+## TUI
+
+`dataman` with no arguments opens the TUI. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats and History, plus unfinished work and catalog age. Deduplicate, Organize and Consolidate are shown as unavailable. Every screen has key hints, `?` for help and `Esc` to go back. The mouse is optional. Light, dark and 16-colour themes use one accent colour. Selection, unavailability and errors also use markers such as `>`, `[unavailable]` and `!`, so meaning is never carried by colour alone. Control characters in names are escaped. The layout works from 80 by 24.
+
+The catalog wizard walks folders, devices, analysis, archives, system and app content, live mode and a summary, then runs. Live mode is shown as not available yet. Answers are saved at every step and restored when unfinished wizard work is resumed. After a crash the terminal is restored, and the next start offers to resume unfinished catalog work. Numbers on the TUI follow the language.
+
+Progress shows files, bytes, speed, time left, current file, waiting devices and errors, with pause. During listing the screen shows a count, not a time guess. After 30 seconds of a stuck read the user can keep waiting, skip the file or skip the device.
+
+The UI thread only handles input and draws. Commands go through a bounded queue; a full queue shows busy. `dataman-tui` must not depend on the store, platform, analyze or SQLite crates. `crates/dataman-tui/clippy.toml` bans blocking calls there, and `cargo xtask check` also scans the crate for those calls. Both checks run in CI.
+
+The UI stall test hangs the file layer and keeps keys moving. It fails if a key takes over 100 ms to show, or if quitting takes over 2 s.
 
 ## Planned crate layout
 
@@ -244,7 +257,7 @@ fuzz/                 fuzz targets
 xtask/                developer tasks: hooks, AI test server, translation checks
 ```
 
-`cargo xtask check` already rejects a workspace member that is not on this list, and rejects a `dataman` dependency on `xtask`. When `dataman-tui` exists, the same check forbids it from depending on the store, platform, analyze or SQLite crates.
+`cargo xtask check` already rejects a workspace member that is not on this list, and rejects a `dataman` dependency on `xtask`. The same check forbids `dataman-tui` from depending on the store, platform, analyze or SQLite crates, and rejects blocking calls in that crate.
 
 ## Safety rules that later crates must keep
 
@@ -274,8 +287,8 @@ Linux and macOS need the hook's executable bit, which is stored in the repositor
 Every pull request runs:
 
 - format, Clippy with warnings as errors, and a missing-docs check
-- `cargo deny` for licences and advisories
-- `cargo xtask check` for crate boundaries, translations, fuzz targets and the `ARCHITECTURE.md` rule
+- `cargo deny` for licences and advisories. Allowed licences are MIT, Apache-2.0, Unicode-3.0 and Zlib. Zlib is required by `foldhash`, which `ratatui` uses.
+- `cargo xtask check` for crate boundaries, translations, the TUI blocking-call scan, fuzz targets and the `ARCHITECTURE.md` rule
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
 - ignored analysis benchmarks on Linux x64, which fail if throughput drops below 1 MB/s
 - preview release binaries of `dataman` for the six targets, kept as CI artifacts

@@ -95,17 +95,13 @@ fn startup_creates_catalog_and_journal() {
     let mut command = dataman();
     with_data_home(&mut command, &home);
     let output = command.output().expect("failed to run dataman");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
     let data = expected_data_dir(&home);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.is_empty(),
-        "startup wrote to stderr, so the databases may not have opened: {stderr}"
+        stderr.contains("terminal"),
+        "expected a terminal requirement when stdout is not a TTY, got {stderr:?}"
     );
+    assert_eq!(output.status.code(), Some(1));
     assert!(
         data.join("catalog.db").is_file(),
         "catalog.db was not created at {}: {stderr}",
@@ -119,7 +115,7 @@ fn startup_creates_catalog_and_journal() {
 }
 
 #[test]
-fn french_flag_translates_the_foundation_message() {
+fn french_flag_translates_the_terminal_requirement() {
     let home = isolated_data_home();
     let mut command = dataman();
     with_data_home(&mut command, &home);
@@ -127,15 +123,10 @@ fn french_flag_translates_the_foundation_message() {
         .args(["--lang", "fr"])
         .output()
         .expect("failed to run dataman --lang fr");
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("Exécutez"),
-        "expected French help hint, got {stdout:?}"
+        stderr.contains("terminal") || stderr.contains("texte"),
+        "expected French terminal message, got {stderr:?}"
     );
 }
 
@@ -329,7 +320,7 @@ fn stats_find_and_history_run_from_the_cli() {
 }
 
 #[test]
-fn spanish_flag_translates_the_foundation_message() {
+fn spanish_flag_translates_the_terminal_requirement() {
     let home = isolated_data_home();
     let mut command = dataman();
     with_data_home(&mut command, &home);
@@ -337,10 +328,9 @@ fn spanish_flag_translates_the_foundation_message() {
         .args(["--lang", "es"])
         .output()
         .expect("failed to run dataman --lang es");
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stdout.contains("Ejecute"),
-        "expected Spanish help hint, got {stdout:?}"
+        stderr.contains("terminal") || stderr.contains("texto"),
+        "expected Spanish terminal message, got {stderr:?}"
     );
 }

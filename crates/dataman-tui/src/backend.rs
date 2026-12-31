@@ -1,0 +1,246 @@
+//! Non-blocking host that the TUI polls. The UI never waits to send.
+
+/// Why a command was not queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiBusy {
+    /// The command queue is full.
+    Busy,
+    /// The host has stopped.
+    Stopped,
+}
+
+/// Stuck-read choice from the progress screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiStuckChoice {
+    /// Keep waiting for the current read.
+    KeepWaiting,
+    /// Skip the stuck file.
+    SkipFile,
+    /// Skip the stuck device.
+    SkipDevice,
+}
+
+/// Catalog wizard answers sent to the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiCatalogRequest {
+    /// Folders to catalog.
+    pub roots: Vec<String>,
+    /// Device classes to skip, as English names.
+    pub exclude_classes: Vec<String>,
+    /// Archive mode: off, user or all.
+    pub archives: String,
+    /// Record metadata only.
+    pub metadata_only: bool,
+    /// Include system content.
+    pub include_system: bool,
+    /// Include application content.
+    pub include_application: bool,
+    /// Continue unfinished work.
+    pub resume: bool,
+}
+
+/// Command from the UI thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiCommand {
+    /// Reload home.
+    LoadHome,
+    /// Load devices for the wizard.
+    LoadDevices,
+    /// Save wizard answers.
+    SaveWizard {
+        /// Step number.
+        step: i64,
+        /// Answers JSON.
+        answers_json: String,
+    },
+    /// Drop saved wizard answers.
+    ClearWizard,
+    /// Start cataloging.
+    StartCatalog(UiCatalogRequest),
+    /// Pause cataloging.
+    Pause,
+    /// Resume cataloging.
+    Resume,
+    /// Cancel cataloging.
+    Cancel,
+    /// Answer a stuck-read prompt.
+    Stuck {
+        /// Device name.
+        device: String,
+        /// Choice.
+        choice: UiStuckChoice,
+    },
+    /// Load stats.
+    LoadStats,
+    /// Load history.
+    LoadHistory,
+}
+
+/// Home summary drawn by the TUI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiHome {
+    /// Catalog age in hours, if a finished scan exists.
+    pub catalog_age_hours: Option<u64>,
+    /// Unfinished catalog scan.
+    pub unfinished_catalog: bool,
+    /// Saved wizard answers.
+    pub unfinished_wizard: bool,
+    /// Saved wizard step.
+    pub wizard_step: Option<i64>,
+    /// Saved wizard answers JSON.
+    pub wizard_answers: Option<String>,
+}
+
+/// One device line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDevice {
+    /// Display path.
+    pub mount_path: String,
+    /// Class name.
+    pub class: String,
+    /// Filesystem type.
+    pub fs_type: String,
+}
+
+/// Stuck-read prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiStuck {
+    /// Device name.
+    pub device: String,
+    /// Current file, if known.
+    pub path: Option<String>,
+    /// Seconds waited.
+    pub waited_seconds: u64,
+}
+
+/// Catalog progress.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UiProgress {
+    /// listing, analyzing or done.
+    pub stage: String,
+    /// Files seen.
+    pub files_done: u64,
+    /// Bytes seen.
+    pub bytes_done: u64,
+    /// Files expected, after listing.
+    pub files_total: Option<u64>,
+    /// Bytes expected, after listing.
+    pub bytes_total: Option<u64>,
+    /// Bytes per second.
+    pub bytes_per_second: Option<f64>,
+    /// Seconds left, after listing.
+    pub seconds_left: Option<u64>,
+    /// Current file.
+    pub current_file: Option<String>,
+    /// Waiting devices: name and seconds.
+    pub waiting: Vec<(String, u64)>,
+    /// Stuck prompt.
+    pub stuck: Option<UiStuck>,
+    /// Errors.
+    pub errors: Vec<String>,
+    /// Failed files.
+    pub files_failed: u64,
+    /// Paused.
+    pub paused: bool,
+    /// Cancelled.
+    pub cancelled: bool,
+}
+
+/// One stats line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiStatsLine {
+    /// Label.
+    pub name: String,
+    /// Files.
+    pub files: i64,
+    /// Bytes.
+    pub bytes: i64,
+}
+
+/// Stats snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiStats {
+    /// File count.
+    pub files: i64,
+    /// Logical bytes.
+    pub bytes: i64,
+    /// Allocated bytes.
+    pub allocated: i64,
+    /// MIME breakdown.
+    pub mime: Vec<UiStatsLine>,
+    /// Largest files.
+    pub largest_files: Vec<(String, i64)>,
+    /// Duplicate savings.
+    pub duplicate_savings_bytes: i64,
+    /// Compression estimate.
+    pub compression_savings_bytes: i64,
+    /// Coverage text already formatted by the host? No: raw counts.
+    pub analyzed: i64,
+    /// Pending analysis.
+    pub pending: i64,
+    /// Skipped analysis.
+    pub skipped: i64,
+    /// Failed analysis.
+    pub failed: i64,
+    /// Error lines.
+    pub errors: Vec<String>,
+}
+
+/// One history line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiHistoryLine {
+    /// Operation number.
+    pub id: i64,
+    /// Command name, English.
+    pub command: String,
+    /// Status name, English.
+    pub status: String,
+}
+
+/// Latest host snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct UiSnapshot {
+    /// Home, when loaded.
+    pub home: Option<UiHome>,
+    /// Devices, when loaded.
+    pub devices: Vec<UiDevice>,
+    /// Progress.
+    pub progress: UiProgress,
+    /// True when the last catalog finished.
+    pub catalog_finished: bool,
+    /// Stats, when loaded.
+    pub stats: Option<UiStats>,
+    /// History, when loaded.
+    pub history: Vec<UiHistoryLine>,
+    /// Last error.
+    pub error: Option<String>,
+    /// Host is working.
+    pub busy: bool,
+    /// Catalog is running.
+    pub catalog_running: bool,
+}
+
+/// Host that the TUI polls. Implementations must not block the caller.
+pub trait UiBackend {
+    /// Queue `command` without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UiBusy`] when the queue is full or the host stopped.
+    fn try_command(&self, command: UiCommand) -> Result<(), UiBusy>;
+
+    /// Latest snapshot. Must not wait for disk or database work.
+    fn snapshot(&self) -> UiSnapshot;
+
+    /// Pause at once.
+    fn pause_now(&self);
+
+    /// Resume at once.
+    fn resume_now(&self);
+
+    /// Cancel at once.
+    fn cancel_now(&self);
+
+    /// Apply a stuck-read choice at once.
+    fn decide_stuck_now(&self, device: &str, choice: UiStuckChoice);
+}
