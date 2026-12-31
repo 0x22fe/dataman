@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
@@ -14,9 +14,9 @@ use dataman_model::{
     OperationStatus, PlanKind, PlanState, ScanState, StoredPath,
 };
 use dataman_store::{
-    CatalogHealth, CatalogOptions, CatalogWrite, DataDir, DeviceRow, FileChangeInsert, IssueRow,
-    OperationFinish, OperationProgress, OperationStart, PlanInsert, ScanInsert, Store,
-    sqlite_version_ok,
+    CatalogHealth, CatalogOptions, CatalogWrite, DataDir, DeviceRow, FileChangeDone,
+    FileChangeInsert, IssueRow, OperationFinish, OperationProgress, OperationStart, PlanInsert,
+    ScanInsert, Store, sqlite_version_ok,
 };
 use rusqlite::Connection;
 
@@ -242,6 +242,110 @@ fn every_operation_is_recorded_and_file_changes_link_to_it() {
             .any(|entry| entry.file_name().to_string_lossy().starts_with("journal-")),
         "a file-changing commit must back up the journal"
     );
+}
+
+#[test]
+fn journal_backup_waits_until_the_commit_finishes() {
+    let dir = temp_dir("journal-backup-commit");
+    let store = open_store(&dir);
+    let before = journal_backup_count(&dir);
+    let operation_id = start_catalog_operation(&store);
+    let plan_id = [9_u8; 16];
+    store
+        .journal()
+        .insert_plan(PlanInsert {
+            id: plan_id,
+            kind: PlanKind::Organize,
+            state: PlanState::Draft,
+            revision: 1,
+            cataloged_ms: 1,
+            config_json: "{}".to_string(),
+            app_version: "0.1.0".to_string(),
+        })
+        .unwrap();
+    let change_id = store
+        .journal()
+        .insert_file_change(FileChangeInsert {
+            plan_id,
+            operation_id: Some(operation_id),
+            sequence: 1,
+            kind: ChangeKind::Rename,
+            approval: Approval::Approved,
+            state: ChangeState::Started,
+            old_path: Some(StoredPath::from_stored_bytes(b"/tmp/backup-old".to_vec()).unwrap()),
+            new_path: Some(StoredPath::from_stored_bytes(b"/tmp/backup-new".to_vec()).unwrap()),
+            volume_stable_key: Some("vol-1".to_string()),
+            file_id: Some(b"inode-1".to_vec()),
+        })
+        .unwrap();
+    store
+        .journal()
+        .mark_change_finished(FileChangeDone {
+            id: change_id,
+            state: ChangeState::Done,
+            new_path: Some(StoredPath::from_stored_bytes(b"/tmp/backup-new".to_vec()).unwrap()),
+            new_file_id: Some(b"inode-1".to_vec()),
+            new_size: Some(1),
+            new_mtime_ns: Some(1),
+            new_sha256: None,
+            trash_path: None,
+            undo_state: dataman_model::UndoState::CanUndo,
+            error_message: None,
+        })
+        .unwrap();
+    assert_eq!(
+        journal_backup_count(&dir),
+        before,
+        "a finished change must not back up the journal before the commit ends"
+    );
+    store
+        .journal()
+        .finish_operation(
+            operation_id,
+            OperationFinish {
+                status: OperationStatus::Finished,
+                progress: OperationProgress {
+                    files_changed: 1,
+                    ..OperationProgress::default()
+                },
+                result_json: Some("{\"ok\":true}".to_string()),
+                previous_json: None,
+                error_code: None,
+                error_message: None,
+                active_ms: Some(1),
+            },
+        )
+        .unwrap();
+    assert!(
+        journal_backup_count(&dir) > before,
+        "a finished commit that changed files must back up the journal"
+    );
+    let backup = fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("journal-") && name.ends_with(".db"))
+        })
+        .expect("journal backup");
+    assert!(
+        !backup.with_extension("db-wal").exists(),
+        "a finished backup must not keep a WAL sidecar"
+    );
+}
+
+fn journal_backup_count(dir: &Path) -> usize {
+    fs::read_dir(dir.join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("journal-") && name.ends_with(".db")
+        })
+        .count()
 }
 
 #[test]

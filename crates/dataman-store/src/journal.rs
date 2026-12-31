@@ -1410,8 +1410,7 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
                 let _ = reply.send(insert_plan_row(&connection, &path, &plan));
             }
             JournalMsg::InsertFileChange { change, reply } => {
-                let result = insert_file_change_row(&connection, &path, &backups_dir, &change);
-                let _ = reply.send(result);
+                let _ = reply.send(insert_file_change_row(&connection, &path, &change));
             }
             JournalMsg::Backup { reply } => {
                 let _ = reply.send(backup_journal(&connection, &backups_dir));
@@ -1465,11 +1464,11 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
                 ));
             }
             JournalMsg::MarkChangeFinished { done, reply } => {
-                let result = journal_plan::mark_change_finished(&connection, &path, &done);
-                if result.is_ok() && done.state == ChangeState::Done {
-                    let _ = backup_journal(&connection, &backups_dir);
-                }
-                let _ = reply.send(result);
+                let _ = reply.send(journal_plan::mark_change_finished(
+                    &connection,
+                    &path,
+                    &done,
+                ));
             }
             JournalMsg::SetChangeApproval {
                 id,
@@ -1671,7 +1670,6 @@ fn insert_plan_row(
 fn insert_file_change_row(
     connection: &Connection,
     path: &Path,
-    backups_dir: &Path,
     change: &FileChangeInsert,
 ) -> Result<i64, StoreError> {
     if change.old_path.is_none() && change.new_path.is_none() {
@@ -1715,11 +1713,7 @@ fn insert_file_change_row(
             ],
         )
         .map_err(|error| db_error(path, error))?;
-    let id = connection.last_insert_rowid();
-    if change.state == ChangeState::Done {
-        backup_journal(connection, backups_dir)?;
-    }
-    Ok(id)
+    Ok(connection.last_insert_rowid())
 }
 
 fn recover_interrupted_rows(connection: &Connection, path: &Path) -> Result<u64, StoreError> {

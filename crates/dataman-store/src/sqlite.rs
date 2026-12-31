@@ -168,6 +168,9 @@ pub fn database_file_exists(path: &Path) -> bool {
 
 /// Copy `source` to `dest` with the SQLite backup API.
 ///
+/// The destination is a finished snapshot, so it uses a rollback journal rather
+/// than WAL. That keeps one backup file and avoids extra sidecar flushes.
+///
 /// # Errors
 ///
 /// Returns [`StoreError`] when the backup cannot be written.
@@ -178,7 +181,7 @@ pub fn backup_to(source: &Connection, dest: &Path, kind: DatabaseKind) -> Result
             source: source_error,
         })?;
     }
-    let mut destination = open_connection(dest, kind)?;
+    let mut destination = open_backup_destination(dest, kind)?;
     {
         let backup =
             Backup::new(source, &mut destination).map_err(|error| db_error(dest, error))?;
@@ -191,6 +194,44 @@ pub fn backup_to(source: &Connection, dest: &Path, kind: DatabaseKind) -> Result
         .map_err(|(_, error)| db_error(dest, error))?;
     set_private_file(dest)?;
     Ok(())
+}
+
+fn open_backup_destination(path: &Path, kind: DatabaseKind) -> Result<Connection, StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_FULL_MUTEX;
+    let connection =
+        Connection::open_with_flags(path, flags).map_err(|error| db_error(path, error))?;
+    connection
+        .busy_timeout(Duration::from_secs(5))
+        .map_err(|error| db_error(path, error))?;
+    let mode: String = connection
+        .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
+        .map_err(|error| db_error(path, error))?;
+    if !mode.eq_ignore_ascii_case("delete") {
+        return Err(StoreError::Database {
+            path: path.to_path_buf(),
+            message: format!("journal_mode is {mode}, expected DELETE"),
+        });
+    }
+    match kind {
+        DatabaseKind::Catalog => {
+            connection
+                .pragma_update(None, "synchronous", "NORMAL")
+                .map_err(|error| db_error(path, error))?;
+        }
+        DatabaseKind::Journal => {
+            connection
+                .pragma_update(None, "synchronous", "FULL")
+                .map_err(|error| db_error(path, error))?;
+            #[cfg(target_os = "macos")]
+            connection
+                .pragma_update(None, "fullfsync", true)
+                .map_err(|error| db_error(path, error))?;
+        }
+    }
+    set_private_file(path)?;
+    Ok(connection)
 }
 
 /// Apply `sql` as a schema script.
