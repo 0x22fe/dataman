@@ -1,0 +1,41 @@
+language-name = English
+language-en = English
+language-fr = French
+language-es = Spanish
+
+yes = Yes
+no = No
+
+foundation-ready = dataman { $version } is the project foundation. The TUI, CLI commands and MCP server land in later pull requests.
+foundation-help = Run `dataman --help` for usage.
+
+file-count = { $count ->
+    [one] { $count } file
+   *[other] { $count } files
+}
+folder-count = { $count ->
+    [one] { $count } folder
+   *[other] { $count } folders
+}
+
+error-generic = Something went wrong: { $message }
+error-data-folder = Cannot open the dataman data folder: { $message }
+error-config = The configuration file is damaged: { $message }
+
+logs-path = Logs are stored in { $path }
+logs-export-preview = Review this redacted export before saving it.
+logs-export-saved = Saved the redacted logs to { $path }
+
+month-1 = January
+month-2 = February
+month-3 = March
+month-4 = April
+month-5 = May
+month-6 = June
+month-7 = July
+month-8 = August
+month-9 = September
+month-10 = October
+month-11 = November
+month-12 = December
+date-long = { $day } { $month } { $year }

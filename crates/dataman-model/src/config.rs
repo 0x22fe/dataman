@@ -108,6 +108,18 @@ impl Config {
                 "must be between 0 and 1".to_string(),
             ));
         }
+        if self.logs.max_days == 0 {
+            return Err((
+                "logs.max_days".to_string(),
+                "must be greater than 0".to_string(),
+            ));
+        }
+        if self.logs.max_total_bytes == 0 {
+            return Err((
+                "logs.max_total_bytes".to_string(),
+                "must be greater than 0".to_string(),
+            ));
+        }
         Ok(())
     }
 }

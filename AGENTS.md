@@ -36,7 +36,7 @@ cargo xtask check
 - Keep `unsafe` out of every crate except `dataman-platform`, once that crate exists.
 - Front ends call the engine; they do not open databases or touch user files.
 - Add tests with every change, including edge cases.
-- User-facing text will ship in English, French and Spanish once the locale crate lands.
+- User-facing text ships in English, French and Spanish. Add every new message to all three Fluent files.
 
 ## Docs
 

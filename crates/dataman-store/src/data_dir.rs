@@ -108,6 +108,12 @@ impl DataDir {
         self.root.join("secrets.json")
     }
 
+    /// `logs/` folder for compressed logs and crash reports.
+    #[must_use]
+    pub fn logs_path(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
     /// Path of `schemes/<name>.json`.
     ///
     /// # Errors

@@ -1,0 +1,21 @@
+[package]
+name = "dataman-log"
+description = "Structured compressed logs, redaction, and crash reports"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dataman-model.workspace = true
+flate2.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

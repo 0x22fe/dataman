@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 2: core types, exact path handling, the OS data folder, and versioned JSON config.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 3: structured compressed logs, crash reports, and English, French and Spanish text.
 
 ## Current state
 
@@ -10,14 +10,16 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work. With no arguments it reports that later front ends are not in this build yet. |
-| `crates/dataman-model` | Shared types and exact path handling. No I/O. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it prints a translated foundation message and writes a log line. |
+| `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, and published JSON Schemas. SQLite and secrets encryption are not in this revision. |
-| `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. |
+| `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
+| `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
+| `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. |
 
 Toolchain: Rust 1.101.0, edition 2024, pinned in `rust-toolchain.toml`.
 
-The binary currently depends only on `clap`. Every crate forbids `unsafe`. Every public item is documented.
+Every crate forbids `unsafe`. Every public item is documented.
 
 ## Paths
 
@@ -67,6 +69,39 @@ Every file has a `schema_version`. This build writes version 1. Published schema
 ## Core types
 
 `dataman-model` holds the integer codes from the catalog and journal schemas: device class, scan state, entry kind, operation command, plan state, file-change kind, and the rest. Later crates store those codes in SQLite.
+
+`SecretString` holds a password or key. Debug and Display write `[redacted]`. The type does not implement `Serialize`. The bytes are wiped on drop.
+
+## Logs
+
+`dataman-log` writes one JSON object per line under `logs/`. Each line has `time`, `level`, `operation` and `file_change`, plus the message and any extra fields. Each running process writes its own file, named with the process id and start time, and holds a lock file beside it so two processes cannot disturb each other.
+
+- A file is closed at 20 MB or at exit, then compressed with gzip. Compression of a rotated file runs on a background thread.
+- The current file stays plain text and is flushed every second, so a kill loses at most the last second.
+- Log lines go through a bounded queue. If the queue is full, lines are dropped and the next written line records how many were dropped.
+- A panic writes `crash-<pid>-<start>.json` at once.
+- The next start compresses leftover `.jsonl` files whose lock is free, then applies retention: 30 days and 200 MB by default, both taken from `config.json`.
+- On Unix, log files are mode `0600`.
+- Fields whose names contain `password`, `secret`, `token` or `api_key` are stored as `[redacted]`.
+- Local logs include file paths. `export_logs` replaces each folder and file name with a code that stays the same for that export, removes the user and computer names, and returns the text so a later CLI can show it before saving.
+
+`dataman logs path|show|export` is listed in the plan and lands with the other CLI commands. The library functions are in this revision.
+
+A segfault handler needs `unsafe`, which only `dataman-platform` may use. Until PR 5, crash reports cover panics. A kill still leaves the flushed plain-text log, which the next start compresses.
+
+## Languages
+
+`dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
+
+- Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
+- Translated: readable CLI output, including the current foundation message. The TUI will use the same crate.
+- Always English: command names, `--help`, `--version`, JSON, logs and MCP.
+- Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
+- A missing English file or an empty English catalog fails the `dataman-locale` build.
+- `cargo xtask check` fails when a translation is missing or extra, a value name differs, or a plural form is missing.
+- French and Spanish in this revision are real translations. A native speaker should review them before v1.0.
+
+Screen tests in three languages wait for the TUI in PR 9.
 
 ## Planned crate layout
 
@@ -124,7 +159,7 @@ Every pull request runs:
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
 - `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
 
-Translation files and fuzz targets are not in this revision. Those checks pass until the crates that own them land, then they start enforcing.
+The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.
 
 ## Releases
 

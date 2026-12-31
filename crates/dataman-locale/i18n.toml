@@ -1,0 +1,5 @@
+# Fallback language. Every message used in code must exist here.
+fallback_language = "en"
+
+[fluent]
+assets_dir = "i18n"

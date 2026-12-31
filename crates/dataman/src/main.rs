@@ -1,7 +1,8 @@
 //! `dataman` binary: parse arguments and dispatch to a front end.
 //!
-//! PR 1 only implements `--version` and `--help`. Later pull requests add the
-//! TUI, CLI commands and MCP server described in `ARCHITECTURE.md`.
+//! `--version` and `--help` stay in English. `--lang` chooses the language of
+//! readable output. Later pull requests add the TUI, CLI commands and MCP
+//! server described in `ARCHITECTURE.md`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

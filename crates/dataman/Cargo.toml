@@ -10,6 +10,11 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+dataman-locale.workspace = true
+dataman-log.workspace = true
+dataman-model.workspace = true
+dataman-store.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

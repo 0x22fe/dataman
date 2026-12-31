@@ -1,10 +1,14 @@
 //! Command-line interface for the `dataman` binary.
 
 use clap::Parser;
+use dataman_locale::{LanguageChoice, Locale, resolve_language};
+use dataman_model::LogsConfig;
+use dataman_store::{DataDir, Loaded};
 
 /// Top-level arguments for `dataman`.
 ///
 /// `--help`, `--version` and shell completions are not recorded as operations.
+/// `--help` stays in English.
 #[derive(Debug, Parser)]
 #[command(
     name = "dataman",
@@ -12,9 +16,14 @@ use clap::Parser;
     about = "Catalog, deduplicate and organize large sets of files.",
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
-                  This build is the project foundation: only --version and --help are available."
+                  This build writes logs and ships English, French and Spanish text.\n\
+                  The TUI, CLI commands and MCP server land in later pull requests."
 )]
-pub struct Cli {}
+pub struct Cli {
+    /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
+    #[arg(long, global = true)]
+    pub lang: Option<String>,
+}
 
 impl Cli {
     /// Run the selected front end.
@@ -26,11 +35,46 @@ impl Cli {
     ///
     /// Returns an error message when a later front end fails to start.
     pub fn run(&self) -> Result<(), String> {
+        let data_dir = DataDir::open().ok();
+        let config_language = data_dir
+            .as_ref()
+            .and_then(|dir| match dir.load_config() {
+                Ok(Loaded::Current(config)) => Some(config.ui.language),
+                _ => None,
+            })
+            .unwrap_or(dataman_model::UiLanguage::Auto);
+        let language = resolve_language(LanguageChoice {
+            flag: self.lang.as_deref(),
+            config: config_language,
+            system: None,
+        });
+        let locale = Locale::load(language).map_err(|error| error.to_string())?;
+
+        let _log = data_dir.as_ref().and_then(|dir| {
+            let logs = match dir.load_config() {
+                Ok(Loaded::Current(config)) => config.logs,
+                _ => LogsConfig::default(),
+            };
+            match dataman_log::init(dir.logs_path(), &logs) {
+                Ok(guard) => {
+                    tracing::info!("dataman started");
+                    Some(guard)
+                }
+                Err(error) => {
+                    eprintln!("dataman: logs unavailable: {error}");
+                    None
+                }
+            }
+        });
+
         println!(
-            "dataman {} is the project foundation. The TUI, CLI commands and MCP server land in later pull requests.",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            locale.text_args(
+                "foundation-ready",
+                &[("version", env!("CARGO_PKG_VERSION").to_string())]
+            )
         );
-        println!("Run `dataman --help` for usage.");
+        println!("{}", locale.text("foundation-help"));
         Ok(())
     }
 }
