@@ -17,6 +17,8 @@ mod fs;
 mod identity;
 mod meta;
 mod real;
+#[cfg(any(windows, test))]
+mod recycle_info;
 mod sys;
 mod timeout;
 mod trash;

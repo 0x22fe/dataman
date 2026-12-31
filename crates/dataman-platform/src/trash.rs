@@ -41,6 +41,12 @@ pub fn restore(fs: &RealFs, receipt: &TrashReceipt) -> Result<(), PlatformError>
     fs.rename_noreplace(trash_path, &receipt.original)?;
     let info = trash_info_path(fs, trash_path);
     let _ = std::fs::remove_file(info);
+    #[cfg(windows)]
+    if fs.trash_root().is_none()
+        && let Some(info) = crate::sys::windows_trash::info_sibling(trash_path)
+    {
+        let _ = std::fs::remove_file(info);
+    }
     Ok(())
 }
 

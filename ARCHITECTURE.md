@@ -66,7 +66,7 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 - Hard links use the OS link call and refuse an existing destination name.
 - File identity is device plus inode on Unix, and volume serial plus file index on Windows. Inode numbers alone are never compared across devices.
 - Reads refuse a symlink and refuse an online-only cloud placeholder. macOS checks `SF_DATALESS` and turns off dataless materialisation for the process. Windows checks `OFFLINE`, `RECALL_ON_OPEN` and `RECALL_ON_DATA_ACCESS`.
-- Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails.
+- Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails. After a Windows recycle, the receipt names the `$R` file in `$Recycle.Bin`. Find rebuilds the original path from `System.Recycle.DeletedFrom` plus `PKEY_FileName`, because DeletedFrom is the original folder. If the shell enumerator misses the item, find reads the matching `$I` record. Trash fails if that `$R` path cannot be recovered.
 - After a rename or create, the parent directory is flushed where the OS allows it.
 - Device queries run with a two-second timeout so a dead network mount cannot block the caller.
 

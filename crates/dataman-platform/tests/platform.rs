@@ -249,6 +249,12 @@ fn windows_recycle_bin_round_trip() {
     fs.write_new(&file, b"recycle").unwrap();
     let receipt = fs.trash(&file).unwrap();
     assert!(fs.metadata(&file).is_err());
+    let trash_path = receipt
+        .trash_path
+        .as_ref()
+        .expect("recycle path is recoverable");
+    assert!(fs.metadata(trash_path).is_ok());
+    assert_eq!(fs.read(trash_path, None).unwrap(), b"recycle");
     let found = fs
         .find_in_trash(&file, receipt.file_id.as_ref())
         .unwrap()
