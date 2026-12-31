@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Scheme",
+  "description": "Root of `schemes/<name>.json`.",
+  "type": "object",
+  "properties": {
+    "folders": {
+      "description": "Top-level folders.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SchemeFolder"
+      }
+    },
+    "name": {
+      "description": "Display name.",
+      "type": "string"
+    },
+    "schema_version": {
+      "description": "File format version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "unmatched": {
+      "description": "What to do with files that match no rule.",
+      "$ref": "#/$defs/UnmatchedPolicy"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "name",
+    "folders",
+    "unmatched"
+  ],
+  "$defs": {
+    "SchemeFolder": {
+      "description": "One folder in a scheme tree.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "Short description used when asking a model.",
+          "type": "string",
+          "default": ""
+        },
+        "folders": {
+          "description": "Nested folders.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SchemeFolder"
+          }
+        },
+        "name": {
+          "description": "Folder name.",
+          "type": "string"
+        },
+        "rules": {
+          "description": "Rules for this folder. The first matching rule wins.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SchemeRule"
+          }
+        },
+        "subfolder_pattern": {
+          "description": "Optional dated subfolder pattern such as `{taken:%Y}/{taken:%m}`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "SchemeRule": {
+      "description": "One rule. Every clause in `all` must match.",
+      "type": "object",
+      "properties": {
+        "all": {
+          "description": "Clauses that must all match.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemeRuleClause"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "all"
+      ]
+    },
+    "SchemeRuleClause": {
+      "description": "One clause of a scheme rule.",
+      "type": "object",
+      "properties": {
+        "extension": {
+          "description": "File extensions without a dot.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        },
+        "has_metadata": {
+          "description": "Required metadata field, such as `camera`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "mime": {
+          "description": "MIME type or `type/*` pattern.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "name_matches": {
+          "description": "Regular expression matched against the file name.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "UnmatchedPolicy": {
+      "description": "What organize does with unmatched files.",
+      "oneOf": [
+        {
+          "description": "Leave the file where it is.",
+          "type": "string",
+          "const": "leave_in_place"
+        }
+      ]
+    }
+  }
+}

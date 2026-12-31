@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConsolidateProfile",
+  "description": "Root of `profiles/consolidate/<name>.json`.",
+  "type": "object",
+  "properties": {
+    "deduplicate": {
+      "description": "Deduplicate settings.",
+      "$ref": "#/$defs/ProfileDeduplicate"
+    },
+    "organize": {
+      "description": "Organize settings.",
+      "$ref": "#/$defs/ProfileOrganize"
+    },
+    "refresh_catalog": {
+      "description": "Refresh the catalog before building the plan.",
+      "type": "boolean"
+    },
+    "removal": {
+      "description": "Removal method.",
+      "$ref": "#/$defs/RemovalDefault"
+    },
+    "remove": {
+      "description": "Removal suggestions.",
+      "$ref": "#/$defs/ProfileRemove"
+    },
+    "roots": {
+      "description": "Folders to process.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/StoredPath"
+      }
+    },
+    "schema_version": {
+      "description": "File format version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "roots",
+    "refresh_catalog",
+    "remove",
+    "deduplicate",
+    "organize",
+    "removal"
+  ],
+  "$defs": {
+    "ClashStyle": {
+      "description": "Clash style stored in `file_change.clash_style`.",
+      "oneOf": [
+        {
+          "description": "Ascending number, the default.",
+          "type": "string",
+          "const": "number"
+        },
+        {
+          "description": "Date.",
+          "type": "string",
+          "const": "date"
+        },
+        {
+          "description": "Month.",
+          "type": "string",
+          "const": "month"
+        },
+        {
+          "description": "Date and time.",
+          "type": "string",
+          "const": "date_time"
+        },
+        {
+          "description": "Original folder name.",
+          "type": "string",
+          "const": "original_folder"
+        },
+        {
+          "description": "Short content code.",
+          "type": "string",
+          "const": "content_code"
+        },
+        {
+          "description": "Keep the name and use a subfolder.",
+          "type": "string",
+          "const": "no_rename"
+        }
+      ]
+    },
+    "ProfileDeduplicate": {
+      "description": "Deduplicate settings saved in a profile.",
+      "type": "object",
+      "properties": {
+        "exact": {
+          "description": "Find exact copies.",
+          "type": "boolean"
+        },
+        "near": {
+          "description": "Near-duplicate types to include.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prefer_keepers_in": {
+          "description": "Prefer keepers in these folders.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoredPath"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "exact",
+        "near",
+        "prefer_keepers_in"
+      ]
+    },
+    "ProfileOrganize": {
+      "description": "Organize settings saved in a profile.",
+      "type": "object",
+      "properties": {
+        "clash_style": {
+          "description": "Clash style.",
+          "$ref": "#/$defs/ClashStyle"
+        },
+        "into": {
+          "description": "Destination folder.",
+          "$ref": "#/$defs/StoredPath"
+        },
+        "provider": {
+          "description": "Provider id, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheme": {
+          "description": "Scheme name.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "into",
+        "clash_style"
+      ]
+    },
+    "ProfileRemove": {
+      "description": "Removal rules saved in a profile.",
+      "type": "object",
+      "properties": {
+        "rules": {
+          "description": "Rule names the user turned on.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rules"
+      ]
+    },
+    "RemovalDefault": {
+      "description": "Default removal method.",
+      "oneOf": [
+        {
+          "description": "Move to trash.",
+          "type": "string",
+          "const": "trash"
+        },
+        {
+          "description": "Delete permanently, still requiring approval.",
+          "type": "string",
+          "const": "delete"
+        }
+      ]
+    },
+    "StoredPath": {
+      "description": "A Unicode path string, or exact bytes as {\"bytes\": \"<base64>\"} when the name is not valid Unicode.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "bytes": {
+              "type": "string",
+              "contentEncoding": "base64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bytes"
+          ]
+        }
+      ]
+    }
+  }
+}

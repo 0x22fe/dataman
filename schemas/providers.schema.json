@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProvidersFile",
+  "description": "Root of `providers.json`.",
+  "type": "object",
+  "properties": {
+    "providers": {
+      "description": "Configured model servers.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Provider"
+      }
+    },
+    "schema_version": {
+      "description": "File format version.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "providers"
+  ],
+  "$defs": {
+    "Provider": {
+      "description": "One LLM or decision-model server.",
+      "type": "object",
+      "properties": {
+        "api_key_ref": {
+          "description": "Secrets entry id, if the server needs a key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "Server base URL.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Stable identifier used in profiles.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "API kind.",
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "min_confidence": {
+          "description": "Minimum confidence to accept a choice.",
+          "type": "number",
+          "format": "double"
+        },
+        "model": {
+          "description": "Model name.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "base_url",
+        "model",
+        "min_confidence"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Supported provider APIs.",
+      "oneOf": [
+        {
+          "description": "OpenAI-compatible chat completions.",
+          "type": "string",
+          "const": "openai_chat"
+        },
+        {
+          "description": "System One decision API.",
+          "type": "string",
+          "const": "system_one"
+        },
+        {
+          "description": "OpenAI Decisions API.",
+          "type": "string",
+          "const": "openai_decisions"
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dataman", "xtask"]
+members = ["crates/dataman", "crates/dataman-model", "crates/dataman-store", "xtask"]
 default-members = ["crates/dataman"]
 
 [workspace.package]
@@ -12,9 +12,15 @@ repository = "https://github.com/0x22fe/dataman"
 publish = false
 
 [workspace.dependencies]
+base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
+dataman-model = { path = "crates/dataman-model", version = "0.1.0" }
+schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_path_to_error = "0.1.20"
+sha2 = "0.11.3"
+thiserror = "2.0.28"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
