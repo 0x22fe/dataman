@@ -81,7 +81,7 @@ Every pull request runs:
 - `cargo deny` for licences and advisories
 - `cargo xtask check` for crate boundaries, translations, fuzz targets and the `ARCHITECTURE.md` rule
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
-- `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index
+- `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. The macOS hook job uses a `macos-15` runner so it does not compete with the `macos-26` arm64 build job for the same hosted pool.
 
 Translation files and fuzz targets are not in this revision. Those checks pass until the crates that own them land, then they start enforcing.
 

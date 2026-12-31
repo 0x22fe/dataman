@@ -128,7 +128,7 @@ jobs:
           - name: linux
             os: ubuntu-24.04
           - name: macos
-            os: macos-26
+            os: macos-15
           - name: windows
             os: windows-2025
     steps:
