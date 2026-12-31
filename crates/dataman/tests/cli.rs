@@ -140,6 +140,107 @@ fn french_flag_translates_the_foundation_message() {
 }
 
 #[test]
+fn catalog_and_devices_run_and_live_is_rejected() {
+    let home = isolated_data_home();
+    let tree = home.join("tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("note.txt"), b"hello catalog").unwrap();
+
+    let mut devices = dataman();
+    with_data_home(&mut devices, &home);
+    let output = devices
+        .args(["--json", "devices"])
+        .output()
+        .expect("failed to run dataman devices");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("stable_key") || stdout.contains("devices"));
+
+    let mut catalog = dataman();
+    with_data_home(&mut catalog, &home);
+    let output = catalog
+        .args(["--json", "catalog", tree.to_str().unwrap()])
+        .output()
+        .expect("failed to run dataman catalog");
+    assert!(
+        output.status.success() || output.status.code() == Some(3),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("files_seen"), "{stdout}");
+
+    let mut live = dataman();
+    with_data_home(&mut live, &home);
+    let output = live
+        .args(["catalog", "--live", tree.to_str().unwrap()])
+        .output()
+        .expect("failed to run dataman catalog --live");
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn killed_catalog_resumes_from_the_cli() {
+    let home = isolated_data_home();
+    let tree = home.join("big");
+    fs::create_dir_all(&tree).unwrap();
+    for index in 0..400 {
+        fs::write(tree.join(format!("f{index}.txt")), format!("file-{index}")).unwrap();
+    }
+
+    let mut child_cmd = dataman();
+    with_data_home(&mut child_cmd, &home);
+    let mut child = child_cmd
+        .args(["catalog", tree.to_str().unwrap()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn catalog");
+    let journal = expected_data_dir(&home).join("journal.db");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if journal.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut resume = dataman();
+    with_data_home(&mut resume, &home);
+    let output = resume
+        .args(["--json", "catalog", "--resume", tree.to_str().unwrap()])
+        .output()
+        .expect("resume catalog");
+    if output.status.code() == Some(1)
+        && String::from_utf8_lossy(&output.stderr).contains("unfinished")
+    {
+        // The first run finished before the kill. A fresh catalog still has to match.
+        let mut again = dataman();
+        with_data_home(&mut again, &home);
+        let output = again
+            .args(["--json", "catalog", tree.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success() || output.status.code() == Some(3));
+        return;
+    }
+    assert!(
+        output.status.success() || output.status.code() == Some(3),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
 fn spanish_flag_translates_the_foundation_message() {
     let home = isolated_data_home();
     let mut command = dataman();

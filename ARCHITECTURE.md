@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 6: per-device worker queues, cancellation, stuck-read handling, single-pass file analysis, and recorded benchmarks.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 7: the `catalog` and `devices` commands, resumable listing, then content analysis, recorded as operations.
 
 ## Current state
 
@@ -10,10 +10,11 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog` and `dataman devices` call the engine. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
+| `crates/dataman-engine` | Catalog and device listing. Front ends call this crate. It lists names and metadata, then reads contents once per file. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
-| `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. |
-| `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. The only crate that may use `unsafe`. |
+| `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. Catalog writes now include scan roots, directories, entries, content rows and resume queries. |
+| `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. Metadata includes `ctime_ns` on Unix. The only crate that may use `unsafe`. |
 | `crates/dataman-analyze` | Single-pass reader: SHA-256, entropy, header, file type, compression samples, and TLSH on the first 16 MB. |
 | `crates/dataman-worker` | One queue per device, thread pools, cancellation, progress, and stuck-read handling. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
@@ -57,7 +58,7 @@ dataman/
 
 `DataDir::open` creates the folder and those subfolders. On Unix the folder is mode `0700` and JSON files and database files are mode `0600`. The platform crate refuses a data folder on a network mount: Linux network filesystems, macOS volumes without `MNT_LOCAL`, Windows UNC paths and mapped drives whose `GetDriveTypeW` is remote. A hung mount query times out and is treated as network, so SQLite WAL is never opened there.
 
-The data folder is excluded by file identity, not only by path. `DataFolderExclusion` captures the folder's device and inode, or Windows volume serial and file index. A symlink or a second name for the same folder is still excluded. Cataloging itself lands in PR 7 and will use this check.
+The data folder is excluded by file identity, not only by path. `DataFolderExclusion` captures the folder's device and inode, or Windows volume serial and file index. A symlink or a second name for the same folder is still excluded. Cataloging uses this check and never writes outside the data folder. The catalog lock is `catalog.lock` in that folder.
 
 ## Platform layer
 
@@ -67,6 +68,7 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 - Rename uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and `MoveFileExW` without replace on Windows. An existing destination is left unchanged. Static musl builds call the `renameat2` syscall because musl 1.2.4 does not export that function.
 - Hard links use the OS link call and refuse an existing destination name.
 - File identity is device plus inode on Unix, and volume serial plus file index on Windows. Inode numbers alone are never compared across devices.
+- Unix metadata records `ctime_ns` from `st_ctime`. Windows leaves `ctime_ns` empty. Unchanged-file skip uses identity, size, `mtime_ns` and `ctime_ns`.
 - Reads refuse a symlink and refuse an online-only cloud placeholder. macOS checks `SF_DATALESS` and turns off dataless materialisation for the process. Windows checks `OFFLINE`, `RECALL_ON_OPEN` and `RECALL_ON_DATA_ACCESS`.
 - Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails. After a Windows recycle, the receipt names the `$R` file in `$Recycle.Bin`. Find rebuilds the original path from `System.Recycle.DeletedFrom` plus `PKEY_FileName`, because DeletedFrom is the original folder. If the shell enumerator misses the item, find reads the matching `$I` record. Trash fails if that `$R` path cannot be recovered.
 - After a rename or create, the parent directory is flushed where the OS allows it.
@@ -99,7 +101,7 @@ When a read makes no progress:
 
 A file is read once, in 1 MB blocks. Each block feeds SHA-256, entropy, the first 16 bytes, file type, compression samples and the raw similarity hash. Files up to 64 MB stay in memory when the shared budget (256 MB by default) allows it. The raw similarity hash covers only the first 16 MB and is skipped for compressed or encrypted data. A file that changes during the read is retried once, then reported.
 
-These cases still need a later read, as listed in the plan: images, documents and most archives over 64 MB; large audio whose index is at the end; video, because ffmpeg opens the file itself; near-duplicate confirmation, previews and patches; and the check before a permanent deletion. Type-specific hashes, archive listing and ffmpeg land in later pull requests. The first analysis still uses a single pass.
+These cases still need a later read, as listed in the plan: images, documents and most archives over 64 MB; large audio whose index is at the end; video, because ffmpeg opens the file itself; near-duplicate confirmation, previews and patches; and the check before a permanent deletion. Type-specific hashes, archive listing and ffmpeg land in later pull requests. The first analysis still uses a single pass. Cataloging calls this worker pool after listing.
 
 Measured on this Linux x64 VM, release build, 128 MB of 2 MB files, 4 cores:
 
@@ -139,7 +141,9 @@ SQLite is rusqlite 0.44 with the bundled library, currently 3.55.0. That avoids 
 
 One writer thread per database takes typed messages from a bounded queue. Catalog rows commit in batches of up to 20,000 or once a second. Readers use separate connections. Killing the writer mid-batch loses at most that uncommitted batch.
 
-The catalog schema is the one in the plan: `device`, `scan`, `scan_root`, `mime`, `content`, `similarity`, `archive`, `directory`, `entry`, `similar_pair`, `issue` and `watch_state`.
+Schema creation and `user_version` run in one transaction. If a kill leaves the last schema table in place while `user_version` is still 0, the next open stamps the version and keeps the tables. A partial leftover schema is dropped and created again. That is what lets a killed catalog reopen `journal.db` and resume.
+
+The catalog schema is the one in the plan: `device`, `scan`, `scan_root`, `mime`, `content`, `similarity`, `archive`, `directory`, `entry`, `similar_pair`, `issue` and `watch_state`. A scan writes directories, entries and content through the catalog writer. A finished folder stores `listed_scan_id` so a restart continues with the rest.
 
 The journal schema is also the one in the plan. Every run of a command is one row in `operation`. Every file or folder a plan touches is one row in `file_change`, linked to that plan and, once carried out, to the operation. Paths in the journal are complete and never refer to catalog row numbers. Short integer keys (`old_path_key`, `new_path_key`, `file_key`, `content.sha256_key`) keep lookups off whole paths and full hashes.
 
@@ -177,7 +181,7 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash 
 `dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
 
 - Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
-- Translated: readable CLI output, including the current foundation message, the database warnings, and the worker messages for busy, waiting, stuck-read choices, cancel and timeout. The TUI will use the same crate.
+- Translated: readable CLI output, including the current foundation message, the database warnings, the worker messages for busy, waiting, stuck-read choices, cancel and timeout, and the catalog and device messages. The TUI will use the same crate.
 - Always English: command names, `--help`, `--version`, JSON, logs and MCP.
 - Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
 - A missing English file or an empty English catalog fails the `dataman-locale` build.
@@ -186,16 +190,34 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash 
 
 Screen tests in three languages wait for the TUI in PR 9.
 
+## Catalog and devices
+
+`dataman catalog [PATH]...` lists names and metadata first, then reads contents once per file. Empty `PATH` means the current directory. Flags: `--exclude GLOB`, `--exclude-class CLASS`, `--archives off|user|all`, `--metadata-only`, `--live`, `--resume`. `--live` is rejected as not yet available. `--archives` defaults to off; archive extraction lands in PR 18.
+
+Default excluded device classes are network and cloud, from `config.json`. Extra `--exclude` globs add to `catalog.exclude_globs`. A glob matches the full path or the file name. `*` stays in one name, `**` crosses folders.
+
+One catalog lock is held for the run. Another process that tries to catalog gets a busy error. Each run is one `operation` row in `journal.db`. A resume records `resumes_id` of the latest interrupted catalog operation when that row exists. If the journal cannot start a read-only command, cataloging continues with a warning.
+
+Listing never follows a symlink. A symlink is stored as a name with its target in `extra_json`. Hard links that share a file identity are read once and share one `content` row. Online-only cloud placeholders get metadata and the online-only flag; they are never opened. `--metadata-only` records names without reading contents.
+
+Unchanged files keep their previous analysis when identity, size, `mtime_ns` and `ctime_ns` match and analysis is already done. After a folder's children are recorded, that folder is marked with the scan id. A restart skips those folders and continues. Scan states used here are listing, analyzing, complete and interrupted. `--resume` continues the latest unfinished scan.
+
+`dataman devices` lists mounted volumes, stores them in the catalog, and records the operation.
+
+Exit codes used now: 0 success, 1 error, 2 bad usage, 3 finished with some files skipped, 130 interrupted.
+
+Left for later: TUI wizard (PR 9), `stats`/`find`/`history` (PR 8), live catalog (PR 21), reading inside archives (PR 18).
+
 ## Planned crate layout
 
-Later pull requests add the crates below. Front ends hold no logic. All file access goes through a `FileSystem` trait in `dataman-platform`. Only that crate may use `unsafe`.
+Later pull requests add the remaining crates below. Front ends hold no logic. All file access goes through a `FileSystem` trait in `dataman-platform`. Only that crate may use `unsafe`.
 
 ```text
 crates/
   dataman/            the binary: CLI parsing, starts TUI or MCP
   dataman-tui/        screens and wizards; no access to files or databases
   dataman-mcp/        MCP server (the only tokio user)
-  dataman-engine/     catalog, plans, undo, dedupe, organize, consolidate, stats, classifiers
+  dataman-engine/     catalog and devices now; later plans, undo, dedupe, organize, consolidate, stats, classifiers
   dataman-worker/     queues per device, thread pools, cancellation, progress
   dataman-analyze/    single-pass reader, hashing, file types, similarity, archives, patches
   dataman-store/      SQLite databases, JSON config, secrets

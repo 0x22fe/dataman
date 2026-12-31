@@ -1,0 +1,23 @@
+[package]
+name = "dataman-engine"
+description = "Catalog, plans, undo, dedupe, organize, stats and classifiers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dataman-analyze = { path = "../dataman-analyze", version = "0.1.0" }
+dataman-model = { path = "../dataman-model", version = "0.1.0" }
+dataman-platform = { path = "../dataman-platform", version = "0.1.0" }
+dataman-store = { path = "../dataman-store", version = "0.1.0" }
+dataman-worker = { path = "../dataman-worker", version = "0.1.0" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

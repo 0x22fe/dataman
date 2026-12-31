@@ -41,6 +41,18 @@ device-unavailable = { $device } no está disponible
 analysis-cancelled = Análisis cancelado
 analysis-timed-out = La lectura agotó el tiempo
 
+device-count = { $count ->
+    [one] { $count } dispositivo
+   *[other] { $count } dispositivos
+}
+device-line = { $path } ({ $class }, { $fs })
+catalog-listing = Listando nombres y metadatos…
+catalog-finished = Se catalogaron { $files } archivos ({ $bytes } bytes).
+catalog-interrupted = Catálogo interrumpido. Ejecute `dataman catalog --resume` para continuar.
+error-live-unavailable = El catálogo en vivo aún no está disponible.
+error-nothing-to-resume = No hay un catálogo sin terminar para reanudar.
+error-catalog-busy = Ya hay otro catálogo en ejecución.
+
 month-1 = enero
 month-2 = febrero
 month-3 = marzo

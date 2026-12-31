@@ -18,6 +18,7 @@ use dataman_store::{
     OperationFinish, OperationProgress, OperationStart, PlanInsert, ScanInsert, Store,
     sqlite_version_ok,
 };
+use rusqlite::Connection;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -118,6 +119,49 @@ fn opening_creates_both_strict_databases() {
             "{name} is not STRICT"
         );
     }
+}
+
+#[test]
+fn journal_reopens_when_schema_exists_without_user_version() {
+    let dir = temp_dir("journal-version");
+    let store = open_store(&dir);
+    drop(store);
+
+    let journal = dir.join("journal.db");
+    let connection = Connection::open(&journal).unwrap();
+    connection.pragma_update(None, "user_version", 0).unwrap();
+    drop(connection);
+
+    let store = open_store(&dir);
+    start_catalog_operation(&store);
+    assert_eq!(
+        store.journal().reader().unwrap().operation_count().unwrap(),
+        1
+    );
+}
+
+#[test]
+fn journal_recreates_a_partial_schema_left_by_a_kill() {
+    let dir = temp_dir("journal-partial");
+    let data = DataDir::open_at(&dir).unwrap();
+    let journal = dir.join("journal.db");
+    let connection = Connection::open(&journal).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE volume (
+                id INTEGER PRIMARY KEY,
+                stable_key TEXT NOT NULL UNIQUE,
+                label TEXT
+            ) STRICT;",
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = Store::open(data).unwrap();
+    start_catalog_operation(&store);
+    let tables = store.journal().reader().unwrap().table_names().unwrap();
+    assert!(tables.iter().any(|name| name == "operation"));
+    assert!(tables.iter().any(|name| name == "wizard"));
 }
 
 #[test]

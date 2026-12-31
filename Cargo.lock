@@ -220,10 +220,13 @@ name = "dataman"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dataman-engine",
  "dataman-locale",
  "dataman-log",
  "dataman-model",
+ "dataman-platform",
  "dataman-store",
+ "serde_json",
  "tracing",
 ]
 
@@ -238,6 +241,21 @@ dependencies = [
  "sha2",
  "thiserror 2.0.28",
  "tlsh2",
+]
+
+[[package]]
+name = "dataman-engine"
+version = "0.1.0"
+dependencies = [
+ "dataman-analyze",
+ "dataman-model",
+ "dataman-platform",
+ "dataman-store",
+ "dataman-worker",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.28",
+ "tracing",
 ]
 
 [[package]]

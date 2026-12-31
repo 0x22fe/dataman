@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::backup::Backup;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, params};
 
 use crate::error::StoreError;
 
@@ -202,6 +202,93 @@ pub fn apply_schema(connection: &Connection, path: &Path, sql: &str) -> Result<(
     connection
         .execute_batch(sql)
         .map_err(|error| db_error(path, error))
+}
+
+/// Create schema `version` from `sql`, recovering a kill that left tables behind.
+///
+/// Schema creation and `user_version` run in one transaction. If `complete_table`
+/// already exists while `user_version` is still 0, the version is stamped and the
+/// existing tables are kept. A partial leftover schema is dropped and recreated.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Database`] when SQLite rejects the schema or the version stamp.
+pub(crate) fn ensure_fresh_schema(
+    connection: &Connection,
+    path: &Path,
+    sql: &str,
+    version: i32,
+    complete_table: &str,
+) -> Result<(), StoreError> {
+    let tx = connection
+        .unchecked_transaction()
+        .map_err(|error| db_error(path, error))?;
+    if table_exists(&tx, path, complete_table)? {
+        set_user_version(&tx, path, version)?;
+        tx.commit().map_err(|error| db_error(path, error))?;
+        return Ok(());
+    }
+    if any_user_table(&tx, path)? {
+        drop_user_schema(&tx, path)?;
+    }
+    apply_schema(&tx, path, sql)?;
+    set_user_version(&tx, path, version)?;
+    tx.commit().map_err(|error| db_error(path, error))?;
+    Ok(())
+}
+
+fn table_exists(connection: &Connection, path: &Path, name: &str) -> Result<bool, StoreError> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |row| row.get(0),
+        )
+        .map_err(|error| db_error(path, error))?;
+    Ok(count > 0)
+}
+
+fn any_user_table(connection: &Connection, path: &Path) -> Result<bool, StoreError> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| db_error(path, error))?;
+    Ok(count > 0)
+}
+
+fn drop_user_schema(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    connection
+        .pragma_update(None, "foreign_keys", false)
+        .map_err(|error| db_error(path, error))?;
+    let mut statement = connection
+        .prepare(
+            "SELECT type, name FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%' AND type IN ('trigger', 'view', 'table')",
+        )
+        .map_err(|error| db_error(path, error))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| db_error(path, error))?;
+    let mut objects = Vec::new();
+    for row in rows {
+        objects.push(row.map_err(|error| db_error(path, error))?);
+    }
+    drop(statement);
+    for (kind, name) in objects {
+        let sql = format!("DROP {kind} IF EXISTS \"{}\"", name.replace('"', "\"\""));
+        connection
+            .execute_batch(&sql)
+            .map_err(|error| db_error(path, error))?;
+    }
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .map_err(|error| db_error(path, error))?;
+    Ok(())
 }
 
 /// Convert a rusqlite error into [`StoreError::Database`].

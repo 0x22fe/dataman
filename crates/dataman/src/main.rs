@@ -1,8 +1,8 @@
 //! `dataman` binary: parse arguments and dispatch to a front end.
 //!
 //! `--version` and `--help` stay in English. `--lang` chooses the language of
-//! readable output. Later pull requests add the TUI, CLI commands and MCP
-//! server described in `ARCHITECTURE.md`.
+//! readable output. This build runs `catalog` and `devices`. Later pull
+//! requests add the TUI, the other CLI commands and the MCP server.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -16,7 +16,7 @@ use dataman::cli::Cli;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(outcome) => ExitCode::from(outcome.code),
         Err(error) => {
             eprintln!("dataman: {error}");
             ExitCode::from(1)

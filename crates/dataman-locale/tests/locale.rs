@@ -69,6 +69,14 @@ fn french_and_spanish_are_real_translations() {
     assert_eq!(french.text("busy"), "Occupé");
     assert_eq!(spanish.text("busy"), "Ocupado");
     assert_ne!(
+        french.text("catalog-finished"),
+        english.text("catalog-finished")
+    );
+    assert_ne!(
+        spanish.text("error-live-unavailable"),
+        english.text("error-live-unavailable")
+    );
+    assert_ne!(
         french.text("waiting-for-device"),
         english.text("waiting-for-device")
     );
