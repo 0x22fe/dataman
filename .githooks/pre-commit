@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run formatting, lints, the full build and the full test suite on the staged
+# snapshot. Git for Windows runs this file with its bundled shell.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "pre-commit: cargo is not on PATH. Install the pinned Rust toolchain and retry." >&2
+    exit 1
+fi
+
+exec cargo xtask hook

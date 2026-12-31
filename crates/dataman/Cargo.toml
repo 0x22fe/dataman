@@ -1,0 +1,19 @@
+[package]
+name = "dataman"
+description = "Catalog, deduplicate and organize large sets of files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "dataman"
+path = "src/main.rs"
