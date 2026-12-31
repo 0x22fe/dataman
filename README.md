@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, and English, French and Spanish text. Catalog, deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, and the catalog and history databases. Catalog, deduplicate, organize and the other commands land in later pull requests.
 
 ## Install
 
@@ -48,7 +48,7 @@ Later pull requests add `stats`, `find`, `deduplicate`, `organize` and `consolid
 
 ## History and undo
 
-Every operation will be recorded. `dataman history` will list them, and `dataman history undo` will reverse a command, a group or single files when that is still possible.
+Every operation is recorded in the history database, and each file change is a linked row. `dataman history` will list them, and `dataman history undo` will reverse a command, a group or single files when that is still possible.
 
 ## MCP
 
@@ -64,7 +64,7 @@ Video comparison will use ffmpeg when it is installed. If it is missing, dataman
 
 ## Privacy
 
-Catalog data stays in the OS application-data folder: `~/Library/Application Support/dataman` on macOS, `$XDG_DATA_HOME/dataman` (normally `~/.local/share/dataman`) on Linux, and `%LOCALAPPDATA%\dataman` on Windows. Logs and crash reports live in the `logs/` folder there. Local logs include file paths and are readable only by you. Optional AI servers will see file metadata, never file contents. A damaged `config.json` is reported and left unchanged.
+Catalog data stays in the OS application-data folder: `~/Library/Application Support/dataman` on macOS, `$XDG_DATA_HOME/dataman` (normally `~/.local/share/dataman`) on Linux, and `%LOCALAPPDATA%\dataman` on Windows. The rebuildable index is `catalog.db`. History lives in `journal.db`. Logs and crash reports live in the `logs/` folder there. Local logs include file paths and are readable only by you. Optional AI servers will see file metadata, never file contents. A damaged `config.json` is reported and left unchanged. A damaged catalog can be rebuilt by scanning again. A damaged history database is kept, and file changes stop until the restored history can be compared with the disk.
 
 ## HEIC
 

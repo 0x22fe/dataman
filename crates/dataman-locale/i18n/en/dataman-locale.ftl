@@ -21,6 +21,10 @@ folder-count = { $count ->
 error-generic = Something went wrong: { $message }
 error-data-folder = Cannot open the dataman data folder: { $message }
 error-config = The configuration file is damaged: { $message }
+error-catalog-damaged = The catalog is damaged. Scanning again will rebuild it. Your files are not at risk.
+error-journal-damaged = The history database is damaged. The damaged file was kept. File changes are stopped until the restored history is compared with the disk.
+error-journal-unreadable = The history database cannot be opened: { $message }
+store-ready = Catalog and history databases are open.
 
 logs-path = Logs are stored in { $path }
 logs-export-preview = Review this redacted export before saving it.

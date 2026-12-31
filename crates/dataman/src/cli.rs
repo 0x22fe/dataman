@@ -3,7 +3,7 @@
 use clap::Parser;
 use dataman_locale::{LanguageChoice, Locale, resolve_language};
 use dataman_model::LogsConfig;
-use dataman_store::{DataDir, Loaded};
+use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
 
 /// Top-level arguments for `dataman`.
 ///
@@ -49,6 +49,29 @@ impl Cli {
             system: None,
         });
         let locale = Locale::load(language).map_err(|error| error.to_string())?;
+
+        if let Some(dir) = data_dir.as_ref() {
+            match Store::open(dir.clone()) {
+                Ok(store) => {
+                    if matches!(store.catalog_health(), CatalogHealth::Damaged { .. }) {
+                        eprintln!("{}", locale.text("error-catalog-damaged"));
+                    }
+                    let journal = store.journal_health();
+                    if journal.changes_blocked {
+                        eprintln!("{}", locale.text("error-journal-damaged"));
+                    }
+                }
+                Err(error) => {
+                    eprintln!(
+                        "{}",
+                        locale.text_args(
+                            "error-journal-unreadable",
+                            &[("message", error.to_string())]
+                        )
+                    );
+                }
+            }
+        }
 
         let _log = data_dir.as_ref().and_then(|dir| {
             let logs = match dir.load_config() {

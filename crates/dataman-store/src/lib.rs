@@ -1,21 +1,42 @@
-//! Data folder and versioned JSON files for dataman.
+//! Data folder, versioned JSON files, and the catalog and journal databases.
 //!
-//! SQLite databases and secrets encryption land in later pull requests. This
-//! crate creates the OS data folder, publishes JSON Schemas, and loads or saves
-//! JSON without ever replacing a damaged file.
+//! `catalog.db` can be rebuilt by scanning again. `journal.db` holds every
+//! operation and every file change. Each database has one writer thread.
+//! Readers use separate connections. A damaged catalog is offered for rebuild.
+//! A damaged journal is kept, the last backup is restored, and file changes
+//! stop until the restored history is compared with the disk.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod catalog;
 mod data_dir;
 mod error;
+mod journal;
 mod json_file;
+mod keys;
+mod process;
 mod schema;
+mod sqlite;
+mod store;
 
+pub use catalog::{
+    CATALOG_BATCH_INTERVAL, CATALOG_BATCH_ROWS, CatalogDb, CatalogOptions, CatalogReader,
+    CatalogWrite, DeviceRow, IssueRow, ScanInsert,
+};
 pub use data_dir::{DataDir, DataDirError};
 pub use error::StoreError;
+pub use journal::{
+    FileChangeInsert, FileChangeRow, JournalDb, JournalOpen, JournalReader,
+    OPERATION_UPDATE_INTERVAL_MS, OperationFinish, OperationProgress, OperationRow, OperationStart,
+    PlanInsert,
+};
 pub use json_file::{Loaded, load_json, save_json};
+pub use keys::{file_key, path_key, sha256_key};
+pub use process::{ProcessIdentity, current_process, process_is_alive};
 pub use schema::{PublishedSchema, published_schema, write_published_schemas};
+pub use sqlite::{MIN_SQLITE_VERSION, sqlite_version_ok};
+pub use store::{CatalogHealth, Store};
 
 pub use dataman_model;

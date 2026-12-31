@@ -57,6 +57,14 @@ fn french_and_spanish_are_real_translations() {
     );
     assert!(french.text("foundation-help").contains("Exécutez"));
     assert!(spanish.text("foundation-help").contains("Ejecute"));
+    assert_ne!(
+        french.text("error-catalog-damaged"),
+        english.text("error-catalog-damaged")
+    );
+    assert_ne!(
+        spanish.text("error-journal-damaged"),
+        english.text("error-journal-damaged")
+    );
 }
 
 #[test]

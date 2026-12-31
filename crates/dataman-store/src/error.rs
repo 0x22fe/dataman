@@ -1,8 +1,8 @@
-//! Errors from the data folder and JSON files.
+//! Errors from the data folder, JSON files and SQLite databases.
 
 use std::path::PathBuf;
 
-/// Failure while reading or writing a dataman JSON file.
+/// Failure while reading or writing a dataman JSON file or database.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// The file could not be read or written.
@@ -52,4 +52,32 @@ pub enum StoreError {
         /// File that was left unchanged.
         path: PathBuf,
     },
+    /// SQLite reported an error.
+    #[error("{path}: {message}")]
+    Database {
+        /// Database file.
+        path: PathBuf,
+        /// SQLite or store message.
+        message: String,
+    },
+    /// The catalog is damaged and must be rebuilt before it can be used.
+    #[error("{path}: the catalog is damaged and can be rebuilt by scanning again")]
+    CatalogDamaged {
+        /// Damaged catalog file.
+        path: PathBuf,
+    },
+    /// The journal cannot accept writes.
+    #[error("{path}: the journal is not writable: {reason}")]
+    JournalReadOnly {
+        /// Journal file.
+        path: PathBuf,
+        /// Why writes are refused.
+        reason: String,
+    },
+    /// The writer thread is gone.
+    #[error("the database writer stopped")]
+    WriterStopped,
+    /// A changing command cannot start because the journal cannot record it.
+    #[error("cannot record this operation in the journal")]
+    OperationNotRecorded,
 }

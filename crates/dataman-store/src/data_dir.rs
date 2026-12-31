@@ -114,6 +114,24 @@ impl DataDir {
         self.root.join("logs")
     }
 
+    /// `catalog.db` path.
+    #[must_use]
+    pub fn catalog_path(&self) -> PathBuf {
+        self.root.join("catalog.db")
+    }
+
+    /// `journal.db` path.
+    #[must_use]
+    pub fn journal_path(&self) -> PathBuf {
+        self.root.join("journal.db")
+    }
+
+    /// `backups/` folder.
+    #[must_use]
+    pub fn backups_path(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
     /// Path of `schemes/<name>.json`.
     ///
     /// # Errors
