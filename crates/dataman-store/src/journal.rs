@@ -15,9 +15,9 @@ use crate::error::StoreError;
 use crate::keys::{file_key, path_key};
 use crate::process::{ProcessIdentity, current_process, process_is_alive};
 use crate::sqlite::{
-    DatabaseKind, JOURNAL_SCHEMA_VERSION, apply_schema, backup_to, database_file_exists, db_error,
-    now_ms, open_connection, open_reader, quick_check_ok, set_private_file, set_user_version,
-    sqlite_version, sqlite_version_ok, user_version,
+    DatabaseKind, JOURNAL_SCHEMA_VERSION, backup_to, database_file_exists, db_error,
+    ensure_fresh_schema, now_ms, open_connection, open_reader, quick_check_ok, set_private_file,
+    set_user_version, sqlite_version, sqlite_version_ok, user_version,
 };
 
 /// Journal schema SQL.
@@ -756,11 +756,16 @@ fn migrate_journal(
         });
     }
     if version == 0 {
-        if database_file_exists(path) && table_exists(connection, "operation")? {
+        if database_file_exists(path) && journal_table_exists(connection, path, "operation")? {
             backup_journal(connection, backups_dir)?;
         }
-        apply_schema(connection, path, JOURNAL_SCHEMA_SQL)?;
-        set_user_version(connection, path, JOURNAL_SCHEMA_VERSION)?;
+        ensure_fresh_schema(
+            connection,
+            path,
+            JOURNAL_SCHEMA_SQL,
+            JOURNAL_SCHEMA_VERSION,
+            "wizard",
+        )?;
         backup_journal(connection, backups_dir)?;
     } else if version < JOURNAL_SCHEMA_VERSION {
         backup_journal(connection, backups_dir)?;
@@ -769,17 +774,18 @@ fn migrate_journal(
     Ok(())
 }
 
-fn table_exists(connection: &Connection, name: &str) -> Result<bool, StoreError> {
+fn journal_table_exists(
+    connection: &Connection,
+    path: &Path,
+    name: &str,
+) -> Result<bool, StoreError> {
     let count: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
             params![name],
             |row| row.get(0),
         )
-        .map_err(|error| StoreError::Database {
-            path: PathBuf::from(name),
-            message: error.to_string(),
-        })?;
+        .map_err(|error| db_error(path, error))?;
     Ok(count > 0)
 }
 

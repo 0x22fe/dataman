@@ -201,6 +201,14 @@ fn killed_catalog_resumes_from_the_cli() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn catalog");
+    let journal = expected_data_dir(&home).join("journal.db");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if journal.is_file() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     std::thread::sleep(std::time::Duration::from_millis(80));
     let _ = child.kill();
     let _ = child.wait();

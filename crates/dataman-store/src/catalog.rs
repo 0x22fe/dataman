@@ -15,9 +15,9 @@ use crate::catalog_index::{
 };
 use crate::error::StoreError;
 use crate::sqlite::{
-    CATALOG_SCHEMA_VERSION, DatabaseKind, apply_schema, database_file_exists, db_error, now_ms,
-    open_connection, open_reader, quick_check_ok, set_user_version, sqlite_version,
-    sqlite_version_ok, user_version,
+    CATALOG_SCHEMA_VERSION, DatabaseKind, database_file_exists, db_error, ensure_fresh_schema,
+    now_ms, open_connection, open_reader, quick_check_ok, sqlite_version, sqlite_version_ok,
+    user_version,
 };
 
 /// Catalog schema SQL.
@@ -406,8 +406,13 @@ fn migrate_catalog(connection: &Connection, path: &Path) -> Result<(), StoreErro
         });
     }
     if version == 0 {
-        apply_schema(connection, path, CATALOG_SCHEMA_SQL)?;
-        set_user_version(connection, path, CATALOG_SCHEMA_VERSION)?;
+        ensure_fresh_schema(
+            connection,
+            path,
+            CATALOG_SCHEMA_SQL,
+            CATALOG_SCHEMA_VERSION,
+            "watch_state",
+        )?;
     }
     Ok(())
 }

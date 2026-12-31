@@ -141,6 +141,8 @@ SQLite is rusqlite 0.44 with the bundled library, currently 3.55.0. That avoids 
 
 One writer thread per database takes typed messages from a bounded queue. Catalog rows commit in batches of up to 20,000 or once a second. Readers use separate connections. Killing the writer mid-batch loses at most that uncommitted batch.
 
+Schema creation and `user_version` run in one transaction. If a kill leaves the last schema table in place while `user_version` is still 0, the next open stamps the version and keeps the tables. A partial leftover schema is dropped and created again. That is what lets a killed catalog reopen `journal.db` and resume.
+
 The catalog schema is the one in the plan: `device`, `scan`, `scan_root`, `mime`, `content`, `similarity`, `archive`, `directory`, `entry`, `similar_pair`, `issue` and `watch_state`. A scan writes directories, entries and content through the catalog writer. A finished folder stores `listed_scan_id` so a restart continues with the rest.
 
 The journal schema is also the one in the plan. Every run of a command is one row in `operation`. Every file or folder a plan touches is one row in `file_change`, linked to that plan and, once carried out, to the operation. Paths in the journal are complete and never refer to catalog row numbers. Short integer keys (`old_path_key`, `new_path_key`, `file_key`, `content.sha256_key`) keep lookups off whole paths and full hashes.
