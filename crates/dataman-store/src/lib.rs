@@ -13,6 +13,7 @@
 
 mod catalog;
 mod catalog_index;
+mod catalog_query;
 mod data_dir;
 mod error;
 mod journal;
@@ -31,12 +32,13 @@ pub use catalog_index::{
     CatalogSnapshot, ContentInsert, DirectoryRow, EntryAnalysis, EntryRow, PendingEntry,
     ScanRootRow, ScanRow, ScanUpdate, SnapshotFile, StoredEntry,
 };
+pub use catalog_query::{CatalogFile, CatalogFolder, CatalogIssue, SimilarPairRow};
 pub use data_dir::{DataDir, DataDirError};
 pub use error::StoreError;
 pub use journal::{
     FileChangeInsert, FileChangeRow, JournalDb, JournalOpen, JournalReader,
-    OPERATION_UPDATE_INTERVAL_MS, OperationFinish, OperationProgress, OperationRow, OperationStart,
-    PlanInsert,
+    OPERATION_UPDATE_INTERVAL_MS, OperationDetail, OperationFinish, OperationListFilter,
+    OperationProgress, OperationRow, OperationStart, PlanInsert,
 };
 pub use json_file::{Loaded, load_json, save_json};
 pub use keys::{file_key, path_key, sha256_key};

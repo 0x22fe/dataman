@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, and the `catalog` and `devices` commands. Deduplicate, organize and the other commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, and the `catalog`, `devices`, `stats`, `find` and read-only `history` commands. Deduplicate, organize and the other commands land in later pull requests.
 
 ## Install
 
@@ -45,11 +45,20 @@ dataman --lang fr
 
 ## Common tasks
 
-`catalog` and `devices` are in this build. Later pull requests add `stats`, `find`, `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
+```text
+dataman stats ~/Documents --by mime --top 10
+dataman find report --mime application/pdf --larger 1M
+dataman history --all
+dataman history show 1
+```
+
+`stats` reads the catalog and reports counts, sizes, space really used, breakdowns, largest files and folders, coverage and errors. Duplicate savings come from hashes already stored. Compression savings are an estimate. `find` searches cataloged names. `history` lists changing operations; `--all` includes catalog, stats, find and other read-only runs. `history undo` and `history prune` are not available yet.
+
+Later pull requests add `deduplicate`, `organize` and `consolidate`. Changing commands will only create a plan. You review it, approve it, then commit it.
 
 ## History and undo
 
-Every operation is recorded in the history database, and each file change is a linked row. `dataman history` will list them, and `dataman history undo` will reverse a command, a group or single files when that is still possible.
+Every operation is recorded in the history database, and each file change is a linked row. `dataman history` lists them. `dataman history undo` will reverse a command, a group or single files when that is still possible; undo lands in a later pull request.
 
 ## MCP
 

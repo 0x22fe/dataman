@@ -67,6 +67,8 @@ pub struct EntryRow {
     pub kind: EntryKind,
     /// Size in bytes.
     pub size: i64,
+    /// Bytes really used on disk, when known.
+    pub allocated: Option<i64>,
     /// Modified time in nanoseconds.
     pub mtime_ns: Option<i64>,
     /// Status-change time in nanoseconds.
@@ -349,13 +351,14 @@ pub(crate) fn upsert_entry(
     connection
         .execute(
             "INSERT INTO entry (
-                directory_id, name, kind, size, mtime_ns, ctime_ns, file_id, link_count, mode,
+                directory_id, name, kind, size, allocated, mtime_ns, ctime_ns, file_id, link_count, mode,
                 flags, content_id, mime_id, class, origin, sensitivity, analysis_state, presence,
                 seen_scan_id, extra_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
              ON CONFLICT(directory_id, name) DO UPDATE SET
                 kind = excluded.kind,
                 size = excluded.size,
+                allocated = excluded.allocated,
                 mtime_ns = excluded.mtime_ns,
                 ctime_ns = excluded.ctime_ns,
                 file_id = excluded.file_id,
@@ -376,6 +379,7 @@ pub(crate) fn upsert_entry(
                 row.name.as_bytes(),
                 row.kind.code(),
                 row.size,
+                row.allocated,
                 row.mtime_ns,
                 row.ctime_ns,
                 row.file_id,
@@ -803,6 +807,19 @@ impl CatalogReader {
         self.connection
             .query_row("SELECT COUNT(*) FROM content", [], |row| row.get(0))
             .map_err(|error| db_error(&self.path, error))
+    }
+
+    /// Full path of a name in `directory_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn path_of_entry(
+        &self,
+        directory_id: i64,
+        name: &[u8],
+    ) -> Result<(StoredPath, String), StoreError> {
+        self.entry_path(directory_id, name)
     }
 
     fn entry_path(

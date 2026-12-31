@@ -80,6 +80,14 @@ fn french_and_spanish_are_real_translations() {
         french.text("waiting-for-device"),
         english.text("waiting-for-device")
     );
+    assert_ne!(
+        french.text("stats-compression"),
+        english.text("stats-compression")
+    );
+    assert_ne!(
+        spanish.text("error-undo-unavailable"),
+        english.text("error-undo-unavailable")
+    );
 }
 
 #[test]

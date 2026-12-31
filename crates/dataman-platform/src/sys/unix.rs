@@ -76,6 +76,7 @@ fn meta_from_stat(path: &Path, stat: &libc::stat) -> FileMeta {
         path: path.to_path_buf(),
         kind,
         size: u64::try_from(stat.st_size).unwrap_or(0),
+        allocated: Some(widen_u64(stat.st_blocks).saturating_mul(512)),
         mtime_ns: Some(mtime_ns),
         ctime_ns: Some(ctime_ns),
         file_id: Some(FileId::from_unix(

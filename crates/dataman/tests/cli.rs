@@ -241,6 +241,94 @@ fn killed_catalog_resumes_from_the_cli() {
 }
 
 #[test]
+fn stats_find_and_history_run_from_the_cli() {
+    let home = isolated_data_home();
+    let tree = home.join("tree");
+    fs::create_dir_all(tree.join("docs")).unwrap();
+    fs::write(tree.join("docs").join("a.txt"), b"alpha").unwrap();
+    fs::write(tree.join("readme.txt"), b"root-file").unwrap();
+
+    let mut catalog = dataman();
+    with_data_home(&mut catalog, &home);
+    let output = catalog
+        .args(["catalog", tree.to_str().unwrap()])
+        .output()
+        .expect("catalog");
+    assert!(
+        output.status.success() || output.status.code() == Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut stats = dataman();
+    with_data_home(&mut stats, &home);
+    let output = stats
+        .args(["--json", "stats", tree.to_str().unwrap(), "--by", "mime"])
+        .output()
+        .expect("stats");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"files\""), "{stdout}");
+    assert!(stdout.contains("compression_is_estimate"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("catalog") || stderr.contains("Reading") || !stderr.is_empty());
+
+    let mut find = dataman();
+    with_data_home(&mut find, &home);
+    let output = find
+        .args(["--json", "find", "readme", "--larger", "1"])
+        .output()
+        .expect("find");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("readme"), "{stdout}");
+
+    let mut history = dataman();
+    with_data_home(&mut history, &home);
+    let output = history
+        .args(["--json", "history"])
+        .output()
+        .expect("history");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("operations"), "{stdout}");
+
+    let mut all = dataman();
+    with_data_home(&mut all, &home);
+    let output = all
+        .args(["--json", "history", "--all"])
+        .output()
+        .expect("history --all");
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("catalog") || stdout.contains("stats"),
+        "{stdout}"
+    );
+
+    let mut undo = dataman();
+    with_data_home(&mut undo, &home);
+    let output = undo
+        .args(["history", "undo", "1"])
+        .output()
+        .expect("history undo");
+    assert_eq!(output.status.code(), Some(1));
+
+    let mut prune = dataman();
+    with_data_home(&mut prune, &home);
+    let output = prune
+        .args(["history", "prune"])
+        .output()
+        .expect("history prune");
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
 fn spanish_flag_translates_the_foundation_message() {
     let home = isolated_data_home();
     let mut command = dataman();

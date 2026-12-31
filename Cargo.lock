@@ -226,6 +226,7 @@ dependencies = [
  "dataman-model",
  "dataman-platform",
  "dataman-store",
+ "serde",
  "serde_json",
  "tracing",
 ]

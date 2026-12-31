@@ -38,6 +38,36 @@ pub enum EngineError {
     /// The catalog database is damaged.
     #[error("the catalog is damaged and must be rebuilt")]
     CatalogDamaged,
+    /// A size argument could not be parsed.
+    #[error("cannot read size {value}")]
+    BadSize {
+        /// Text that was given.
+        value: String,
+    },
+    /// A date argument could not be parsed.
+    #[error("cannot read date {value}")]
+    BadDate {
+        /// Text that was given.
+        value: String,
+    },
+    /// A history command name is unknown.
+    #[error("unknown command {name}")]
+    BadCommand {
+        /// Name that was given.
+        name: String,
+    },
+    /// `history show` named an operation that does not exist.
+    #[error("there is no operation {id}")]
+    HistoryMissing {
+        /// Requested operation number.
+        id: i64,
+    },
+    /// Undo is not in this revision.
+    #[error("undo is not available yet")]
+    UndoUnavailable,
+    /// History prune is not in this revision.
+    #[error("history prune is not available yet")]
+    PruneUnavailable,
     /// I/O outside the store.
     #[error("{path}: {source}")]
     Io {
@@ -55,6 +85,7 @@ impl EngineError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Interrupted => 130,
+            Self::BadSize { .. } | Self::BadDate { .. } | Self::BadCommand { .. } => 2,
             _ => 1,
         }
     }

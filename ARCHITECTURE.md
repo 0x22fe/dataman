@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 7: the `catalog` and `devices` commands, resumable listing, then content analysis, recorded as operations.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 8: `stats`, `find`, read-only `history`, and the first preview binaries.
 
 ## Current state
 
@@ -10,11 +10,11 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog` and `dataman devices` call the engine. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
-| `crates/dataman-engine` | Catalog and device listing. Front ends call this crate. It lists names and metadata, then reads contents once per file. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find` and read-only `history` call the engine. With no arguments it opens the data folder, both databases and the log, then prints a translated foundation message. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
+| `crates/dataman-engine` | Catalog, device listing, stats, find and read-only history. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. Stats and find read the catalog. History reads `journal.db`. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. Catalog writes now include scan roots, directories, entries, content rows and resume queries. |
-| `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. Metadata includes `ctime_ns` on Unix. The only crate that may use `unsafe`. |
+| `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, and fault injection. Metadata includes `ctime_ns` on Unix and `allocated` bytes really used on disk. The only crate that may use `unsafe`. |
 | `crates/dataman-analyze` | Single-pass reader: SHA-256, entropy, header, file type, compression samples, and TLSH on the first 16 MB. |
 | `crates/dataman-worker` | One queue per device, thread pools, cancellation, progress, and stuck-read handling. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
@@ -69,6 +69,7 @@ All file access goes through `dataman_platform::FileSystem`. `RealFs` talks to t
 - Hard links use the OS link call and refuse an existing destination name.
 - File identity is device plus inode on Unix, and volume serial plus file index on Windows. Inode numbers alone are never compared across devices.
 - Unix metadata records `ctime_ns` from `st_ctime`. Windows leaves `ctime_ns` empty. Unchanged-file skip uses identity, size, `mtime_ns` and `ctime_ns`.
+- Metadata records `allocated`: `st_blocks * 512` on Unix, and `FILE_STANDARD_INFO.AllocationSize` on Windows. Catalog stores that value on each entry so stats can report space really used.
 - Reads refuse a symlink and refuse an online-only cloud placeholder. macOS checks `SF_DATALESS` and turns off dataless materialisation for the process. Windows checks `OFFLINE`, `RECALL_ON_OPEN` and `RECALL_ON_DATA_ACCESS`.
 - Trash never falls back to permanent deletion. Linux uses the freedesktop trash folders, including a volume `.Trash-$uid` when the file is not on the home device. macOS moves into `~/.Trash` on the home volume and `.Trashes/$uid` on another volume. Windows uses `ITransferSource::RecycleItem`, which recycles or fails. After a Windows recycle, the receipt names the `$R` file in `$Recycle.Bin`. Find rebuilds the original path from `System.Recycle.DeletedFrom` plus `PKEY_FileName`, because DeletedFrom is the original folder. If the shell enumerator misses the item, find reads the matching `$I` record. Trash fails if that `$R` path cannot be recovered.
 - After a rename or create, the parent directory is flushed where the OS allows it.
@@ -204,9 +205,23 @@ Unchanged files keep their previous analysis when identity, size, `mtime_ns` and
 
 `dataman devices` lists mounted volumes, stores them in the catalog, and records the operation.
 
-Exit codes used now: 0 success, 1 error, 2 bad usage, 3 finished with some files skipped, 130 interrupted.
+## Stats, find and history
 
-Left for later: TUI wizard (PR 9), `stats`/`find`/`history` (PR 8), live catalog (PR 21), reading inside archives (PR 18).
+`dataman stats [PATH]... [--by mime|class|origin|device] [--top N]` reads the catalog. Empty `PATH` means the whole catalog. It reports regular-file counts, logical sizes, and space really used. Hard links that share a file identity count once in the allocated total. Breakdowns cover MIME, class, origin and device. `--by` chooses which breakdown the readable output prints; JSON includes every breakdown. `--top` defaults to 10 largest files and folders.
+
+Exact-duplicate savings come from catalog content rows: extra distinct file identities that share one hash. Hard links are not duplicates. Near-duplicate savings come only from `similar_pair` rows already in the catalog; this revision does not compute similarity, so that figure is zero until PR 13. Compression savings use `sample_permille` when present, otherwise entropy, and are labelled as an estimate.
+
+Coverage reports the latest scan, analysis states, and issues from that scan.
+
+`dataman find [QUERY] [--mime M] [--larger SIZE] [--sensitive]` searches present regular files. `QUERY` is a case-insensitive path fragment. `--mime` accepts a full type or `type/*`. `--larger` keeps files strictly larger than the given size. `--sensitive` keeps files marked as a private key, credentials, a locked archive, or marked by the user.
+
+`dataman history [--all] [--command NAME] [--path PATH] [--since DATE]` lists operations newest first. Read-only operations stay hidden unless `--all`. `dataman history show ID [--files] [--failed]` shows settings, totals, errors and, when asked, file changes. `history undo` and `history prune` are rejected as not yet available.
+
+`--json` writes English JSON. Progress goes to stderr. `NO_COLOR` is respected; this revision does not emit colour. Exit codes: 0 success, 1 error, 2 bad usage, 3 finished with some files skipped, 4 needs attention, 5 needs approval, 130 interrupted.
+
+Every stats, find and history run, including a rejected undo or prune, is one `operation` row in `journal.db`. If the journal cannot start a read-only command, the command continues with a warning.
+
+Left for later: TUI wizard (PR 9), undo (PR 11), exact dedupe (PR 12), similarity (PR 13), live catalog (PR 21), reading inside archives (PR 18).
 
 ## Planned crate layout
 
@@ -217,7 +232,7 @@ crates/
   dataman/            the binary: CLI parsing, starts TUI or MCP
   dataman-tui/        screens and wizards; no access to files or databases
   dataman-mcp/        MCP server (the only tokio user)
-  dataman-engine/     catalog and devices now; later plans, undo, dedupe, organize, consolidate, stats, classifiers
+  dataman-engine/     catalog, devices, stats, find and history now; later plans, undo, dedupe, organize, consolidate, classifiers
   dataman-worker/     queues per device, thread pools, cancellation, progress
   dataman-analyze/    single-pass reader, hashing, file types, similarity, archives, patches
   dataman-store/      SQLite databases, JSON config, secrets
@@ -263,6 +278,7 @@ Every pull request runs:
 - `cargo xtask check` for crate boundaries, translations, fuzz targets and the `ARCHITECTURE.md` rule
 - build, `--version` and tests on Linux x64 and arm64 (static musl), macOS x64 and arm64, and Windows x64 and arm64
 - ignored analysis benchmarks on Linux x64, which fail if throughput drops below 1 MB/s
+- preview release binaries of `dataman` for the six targets, kept as CI artifacts
 - `cargo xtask verify-hook` on Linux, macOS and Windows, which confirms that a broken staged commit is blocked and that unstaged breakage does not block a good index. Linux and Windows use separate hook jobs. The macOS self-test runs on the `macos-15-intel` build job, because extra Apple Silicon jobs in this repository were cancelled after GitHub never assigned a hosted runner.
 
 The translation check now enforces the three Fluent files. Fuzz targets are not in this revision. That check passes until the crate that owns them lands.
@@ -271,4 +287,4 @@ Linux CI builds are static musl. Bundled SQLite is compiled with the musl toolch
 
 ## Releases
 
-Release binaries are not built in this revision. The planned targets are static musl on Linux, and native builds on macOS and Windows, each for x64 and arm64.
+CI builds a preview `dataman` binary for each of the six targets and keeps the artifacts. There is no release workflow and no version tag in this revision. The planned release targets are static musl on Linux, and native builds on macOS and Windows, each for x64 and arm64.

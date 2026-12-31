@@ -4,7 +4,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use dataman_engine::{CancelToken, CatalogRequest, EngineError, list_devices, run_catalog};
+use dataman_engine::{
+    CancelToken, CatalogRequest, EngineError, FindRequest, HistoryListRequest, HistoryShowRequest,
+    StatsBy, StatsRequest, list_devices, list_history, parse_larger, parse_since, reject_prune,
+    reject_undo, run_catalog, run_find, run_stats, show_history,
+};
 use dataman_locale::{LanguageChoice, Locale, resolve_language};
 use dataman_model::{DeviceClass, LogsConfig, OperationSource, RecurseArchives};
 use dataman_platform::RealFs;
@@ -21,7 +25,8 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
     about = "Catalog, deduplicate and organize large sets of files.",
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
-                  This build catalogs files and lists devices. The TUI and MCP server land later."
+                  This build catalogs files, lists devices, shows stats, finds files and lists history.
+                  The TUI and MCP server land later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -63,6 +68,106 @@ pub enum Command {
     },
     /// List mounted devices.
     Devices,
+    /// Show counts, sizes and space used from the catalog.
+    Stats {
+        /// Paths to include. Empty means the whole catalog.
+        paths: Vec<PathBuf>,
+        /// Breakdown to print: mime, class, origin or device.
+        #[arg(long, value_enum)]
+        by: Option<StatsByArg>,
+        /// How many largest files and folders to show.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+    },
+    /// Find cataloged files.
+    Find {
+        /// Name or path fragment. Empty matches every file.
+        query: Option<String>,
+        /// MIME type, or a prefix such as image/*.
+        #[arg(long)]
+        mime: Option<String>,
+        /// Keep files strictly larger than this size, such as 10K or 2MiB.
+        #[arg(long)]
+        larger: Option<String>,
+        /// Keep only files marked sensitive.
+        #[arg(long)]
+        sensitive: bool,
+    },
+    /// List recorded operations, or show one.
+    History {
+        /// Include read-only operations.
+        #[arg(long)]
+        all: bool,
+        /// Keep only this command name.
+        #[arg(long)]
+        command: Option<String>,
+        /// Keep operations that mention this path.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Keep operations started on or after this date, YYYY-MM-DD.
+        #[arg(long)]
+        since: Option<String>,
+        /// History action. With no action, list operations.
+        #[command(subcommand)]
+        action: Option<HistoryCommand>,
+    },
+}
+
+/// History subcommands in this revision.
+#[derive(Debug, Subcommand)]
+pub enum HistoryCommand {
+    /// Show one operation.
+    Show {
+        /// Operation number.
+        id: i64,
+        /// Include file changes.
+        #[arg(long)]
+        files: bool,
+        /// Keep only failed file changes.
+        #[arg(long)]
+        failed: bool,
+    },
+    /// Undo an operation. Not available yet.
+    Undo {
+        /// Operation number.
+        id: i64,
+        /// Groups to undo.
+        #[arg(long = "group")]
+        group: Vec<i64>,
+        /// Files to undo.
+        #[arg(long = "file")]
+        file: Vec<PathBuf>,
+    },
+    /// Remove old history details. Not available yet.
+    Prune {
+        /// Remove details older than this many days.
+        #[arg(long)]
+        older_than: Option<u32>,
+    },
+}
+
+/// Breakdown names accepted by `stats --by`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum StatsByArg {
+    /// MIME type.
+    Mime,
+    /// File class.
+    Class,
+    /// Origin.
+    Origin,
+    /// Device.
+    Device,
+}
+
+impl StatsByArg {
+    fn to_by(self) -> StatsBy {
+        match self {
+            Self::Mime => StatsBy::Mime,
+            Self::Class => StatsBy::Class,
+            Self::Origin => StatsBy::Origin,
+            Self::Device => StatsBy::Device,
+        }
+    }
 }
 
 /// Device class names accepted by `--exclude-class`.
@@ -341,6 +446,227 @@ impl Cli {
                     }
                 }
             }
+            Some(Command::Stats { paths, by, top }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                progress(&locale, self.json, "stats-progress");
+                match run_stats(
+                    store,
+                    StatsRequest {
+                        paths: paths.clone(),
+                        by: by.map(StatsByArg::to_by),
+                        top: *top,
+                        source: OperationSource::Cli,
+                        app_version: env!("CARGO_PKG_VERSION").to_string(),
+                    },
+                ) {
+                    Ok(report) => {
+                        if self.json {
+                            print_json(&report);
+                        } else {
+                            print_stats(&locale, &report);
+                        }
+                        Ok(CliOutcome { code: 0 })
+                    }
+                    Err(error) => {
+                        eprintln!("{}", locale_error(&locale, &error));
+                        Ok(CliOutcome {
+                            code: error.exit_code(),
+                        })
+                    }
+                }
+            }
+            Some(Command::Find {
+                query,
+                mime,
+                larger,
+                sensitive,
+            }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                let larger_than = match larger.as_deref() {
+                    Some(text) => match parse_larger(text) {
+                        Ok(value) => Some(value),
+                        Err(error) => {
+                            eprintln!("{}", locale_error(&locale, &error));
+                            return Ok(CliOutcome {
+                                code: error.exit_code(),
+                            });
+                        }
+                    },
+                    None => None,
+                };
+                progress(&locale, self.json, "find-progress");
+                match run_find(
+                    store,
+                    FindRequest {
+                        query: query.clone(),
+                        mime: mime.clone(),
+                        larger_than,
+                        sensitive: *sensitive,
+                        source: OperationSource::Cli,
+                        app_version: env!("CARGO_PKG_VERSION").to_string(),
+                    },
+                ) {
+                    Ok(report) => {
+                        if self.json {
+                            print_json(&report);
+                        } else {
+                            println!(
+                                "{}",
+                                locale.text_count(
+                                    "find-count",
+                                    i64::try_from(report.matches.len()).unwrap_or(0)
+                                )
+                            );
+                            for item in &report.matches {
+                                println!(
+                                    "{}",
+                                    locale.text_args(
+                                        "find-line",
+                                        &[
+                                            ("path", item.path.clone()),
+                                            ("bytes", item.size.to_string()),
+                                            (
+                                                "mime",
+                                                item.mime.clone().unwrap_or_else(|| "-".into())
+                                            ),
+                                        ]
+                                    )
+                                );
+                            }
+                        }
+                        Ok(CliOutcome { code: 0 })
+                    }
+                    Err(error) => {
+                        eprintln!("{}", locale_error(&locale, &error));
+                        Ok(CliOutcome {
+                            code: error.exit_code(),
+                        })
+                    }
+                }
+            }
+            Some(Command::History {
+                all,
+                command,
+                path,
+                since,
+                action,
+            }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                match action {
+                    Some(HistoryCommand::Undo { .. }) => {
+                        match reject_undo(store, OperationSource::Cli, env!("CARGO_PKG_VERSION")) {
+                            Ok(()) => Ok(CliOutcome { code: 1 }),
+                            Err(error) => {
+                                eprintln!("{}", locale_error(&locale, &error));
+                                Ok(CliOutcome {
+                                    code: error.exit_code(),
+                                })
+                            }
+                        }
+                    }
+                    Some(HistoryCommand::Prune { .. }) => {
+                        match reject_prune(store, OperationSource::Cli, env!("CARGO_PKG_VERSION")) {
+                            Ok(()) => Ok(CliOutcome { code: 1 }),
+                            Err(error) => {
+                                eprintln!("{}", locale_error(&locale, &error));
+                                Ok(CliOutcome {
+                                    code: error.exit_code(),
+                                })
+                            }
+                        }
+                    }
+                    Some(HistoryCommand::Show { id, files, failed }) => {
+                        progress(&locale, self.json, "history-progress");
+                        match show_history(
+                            store,
+                            HistoryShowRequest {
+                                id: *id,
+                                files: *files,
+                                failed: *failed,
+                                source: OperationSource::Cli,
+                                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                            },
+                        ) {
+                            Ok(report) => {
+                                if self.json {
+                                    print_json(&report);
+                                } else {
+                                    print_history_show(&locale, &report);
+                                }
+                                Ok(CliOutcome { code: 0 })
+                            }
+                            Err(error) => {
+                                eprintln!("{}", locale_error(&locale, &error));
+                                Ok(CliOutcome {
+                                    code: error.exit_code(),
+                                })
+                            }
+                        }
+                    }
+                    None => {
+                        let since_ms = match since.as_deref() {
+                            Some(text) => match parse_since(text) {
+                                Ok(value) => Some(value),
+                                Err(error) => {
+                                    eprintln!("{}", locale_error(&locale, &error));
+                                    return Ok(CliOutcome {
+                                        code: error.exit_code(),
+                                    });
+                                }
+                            },
+                            None => None,
+                        };
+                        progress(&locale, self.json, "history-progress");
+                        match list_history(
+                            store,
+                            HistoryListRequest {
+                                all: *all,
+                                command: command.clone(),
+                                path: path.as_ref().map(|value| value.display().to_string()),
+                                since_ms,
+                                source: OperationSource::Cli,
+                                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                            },
+                        ) {
+                            Ok(report) => {
+                                if self.json {
+                                    print_json(&report);
+                                } else if report.operations.is_empty() {
+                                    println!("{}", locale.text("history-empty"));
+                                } else {
+                                    for line in &report.operations {
+                                        println!(
+                                            "{}",
+                                            locale.text_args(
+                                                "history-line",
+                                                &[
+                                                    ("id", line.id.to_string()),
+                                                    ("command", line.command.clone()),
+                                                    ("status", line.status.clone()),
+                                                    ("when", line.started_ms.to_string()),
+                                                ]
+                                            )
+                                        );
+                                    }
+                                }
+                                Ok(CliOutcome { code: 0 })
+                            }
+                            Err(error) => {
+                                eprintln!("{}", locale_error(&locale, &error));
+                                Ok(CliOutcome {
+                                    code: error.exit_code(),
+                                })
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -352,7 +678,224 @@ fn locale_error(locale: &Locale, error: &EngineError) -> String {
         EngineError::CatalogBusy => locale.text("error-catalog-busy"),
         EngineError::Interrupted => locale.text("catalog-interrupted"),
         EngineError::CatalogDamaged => locale.text("error-catalog-damaged"),
+        EngineError::UndoUnavailable => locale.text("error-undo-unavailable"),
+        EngineError::PruneUnavailable => locale.text("error-prune-unavailable"),
+        EngineError::HistoryMissing { id } => {
+            locale.text_args("error-history-missing", &[("id", id.to_string())])
+        }
+        EngineError::BadSize { value } => {
+            locale.text_args("error-bad-size", &[("value", value.clone())])
+        }
+        EngineError::BadDate { value } => {
+            locale.text_args("error-bad-date", &[("value", value.clone())])
+        }
+        EngineError::BadCommand { name } => {
+            locale.text_args("error-bad-command", &[("name", name.clone())])
+        }
         other => locale.text_args("error-generic", &[("message", other.to_string())]),
+    }
+}
+
+fn progress(locale: &Locale, json: bool, id: &str) {
+    let _ = json;
+    eprintln!("{}", locale.text(id));
+}
+
+fn print_json(value: &impl serde::Serialize) {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into())
+    );
+}
+
+fn color_enabled() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+}
+
+fn print_stats(locale: &Locale, report: &dataman_engine::StatsReport) {
+    let _ = color_enabled();
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-totals",
+            &[
+                ("files", report.files.to_string()),
+                ("bytes", report.bytes.to_string()),
+                ("allocated", report.allocated.to_string()),
+            ]
+        )
+    );
+    let buckets = match report.by.as_deref() {
+        Some("class") => &report.breakdowns.class,
+        Some("origin") => &report.breakdowns.origin,
+        Some("device") => &report.breakdowns.device,
+        _ => &report.breakdowns.mime,
+    };
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-breakdown",
+            &[("by", report.by.clone().unwrap_or_else(|| "mime".into()))]
+        )
+    );
+    for bucket in buckets {
+        println!(
+            "{}",
+            locale.text_args(
+                "stats-breakdown-line",
+                &[
+                    ("name", bucket.name.clone()),
+                    ("files", bucket.files.to_string()),
+                    ("bytes", bucket.bytes.to_string()),
+                ]
+            )
+        );
+    }
+    println!("{}", locale.text("stats-largest-files"));
+    for item in &report.largest_files {
+        println!(
+            "{}",
+            locale.text_args(
+                "stats-largest-line",
+                &[
+                    ("path", item.path.clone()),
+                    ("bytes", item.bytes.to_string())
+                ]
+            )
+        );
+    }
+    println!("{}", locale.text("stats-largest-folders"));
+    for item in &report.largest_folders {
+        println!(
+            "{}",
+            locale.text_args(
+                "stats-largest-line",
+                &[
+                    ("path", item.path.clone()),
+                    ("bytes", item.bytes.to_string())
+                ]
+            )
+        );
+    }
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-duplicates",
+            &[("bytes", report.duplicate_savings_bytes.to_string())]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-near-duplicates",
+            &[("bytes", report.near_duplicate_savings_bytes.to_string())]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-compression",
+            &[("bytes", report.compression_savings_bytes.to_string())]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "stats-coverage",
+            &[
+                ("analyzed", report.coverage.analyzed.to_string()),
+                ("pending", report.coverage.pending.to_string()),
+                ("skipped", report.coverage.skipped.to_string()),
+                ("failed", report.coverage.failed.to_string()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_count("stats-errors", report.coverage.issues)
+    );
+    for error in &report.errors {
+        println!(
+            "{}",
+            locale.text_args(
+                "stats-error-line",
+                &[
+                    ("path", error.path.clone()),
+                    ("message", error.message.clone())
+                ]
+            )
+        );
+    }
+}
+
+fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowReport) {
+    println!(
+        "{}",
+        locale.text_args(
+            "history-show-header",
+            &[
+                ("id", report.id.to_string()),
+                ("command", report.command.clone())
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args("history-show-status", &[("status", report.status.clone())])
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "history-show-when",
+            &[("when", report.started_ms.to_string())]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "history-show-settings",
+            &[("settings", report.settings_json.clone())]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "history-show-totals",
+            &[
+                ("seen", report.files_seen.to_string()),
+                ("changed", report.files_changed.to_string()),
+                ("skipped", report.files_skipped.to_string()),
+                ("failed", report.files_failed.to_string()),
+            ]
+        )
+    );
+    if let Some(message) = &report.error_message {
+        println!(
+            "{}",
+            locale.text_args("history-show-error", &[("message", message.clone())])
+        );
+    }
+    if report.details_removed {
+        println!("{}", locale.text("history-details-removed"));
+    }
+    for file in &report.files {
+        println!(
+            "{}",
+            locale.text_args(
+                "history-file-line",
+                &[
+                    ("kind", file.kind.clone()),
+                    (
+                        "path",
+                        file.new_path
+                            .clone()
+                            .or_else(|| file.old_path.clone())
+                            .unwrap_or_default()
+                    ),
+                    ("state", file.state.clone()),
+                ]
+            )
+        );
     }
 }
 

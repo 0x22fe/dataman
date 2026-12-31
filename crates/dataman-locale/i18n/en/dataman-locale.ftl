@@ -53,6 +53,48 @@ error-live-unavailable = Live cataloging is not available yet.
 error-nothing-to-resume = There is no unfinished catalog to resume.
 error-catalog-busy = Another catalog is already running.
 
+stats-progress = Reading the catalog…
+stats-totals = { $files } files, { $bytes } bytes, { $allocated } bytes used on disk.
+stats-breakdown = By { $by }
+stats-breakdown-line = { $name }: { $files } files, { $bytes } bytes
+stats-largest-files = Largest files
+stats-largest-folders = Largest folders
+stats-largest-line = { $path } ({ $bytes } bytes)
+stats-duplicates = Duplicate savings from the catalog: { $bytes } bytes.
+stats-near-duplicates = Near-duplicate savings from the catalog: { $bytes } bytes.
+stats-compression = Estimated compression savings: { $bytes } bytes (estimate).
+stats-coverage = Coverage: { $analyzed } analyzed, { $pending } pending, { $skipped } skipped, { $failed } failed.
+stats-errors = { $count ->
+    [one] { $count } catalog error
+   *[other] { $count } catalog errors
+}
+stats-error-line = { $path }: { $message }
+
+find-progress = Searching the catalog…
+find-count = { $count ->
+    [one] { $count } match
+   *[other] { $count } matches
+}
+find-line = { $path } ({ $bytes } bytes, { $mime })
+
+history-progress = Reading history…
+history-empty = No operations to show.
+history-line = { $id }  { $command }  { $status }  { $when }
+history-show-header = Operation { $id }: { $command }
+history-show-status = Status: { $status }
+history-show-when = Started: { $when }
+history-show-settings = Settings: { $settings }
+history-show-totals = Files seen { $seen }, changed { $changed }, skipped { $skipped }, failed { $failed }.
+history-show-error = Error: { $message }
+history-file-line = { $kind } { $path } ({ $state })
+history-details-removed = Details were removed. This operation can't be undone.
+error-undo-unavailable = Undo is not available yet.
+error-prune-unavailable = History prune is not available yet.
+error-history-missing = There is no operation { $id }.
+error-bad-size = Cannot read size { $value }.
+error-bad-date = Cannot read date { $value }.
+error-bad-command = Unknown command { $name }.
+
 month-1 = January
 month-2 = February
 month-3 = March
