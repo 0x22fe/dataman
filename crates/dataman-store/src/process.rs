@@ -51,38 +51,7 @@ fn now_ms() -> i64 {
 }
 
 fn pid_exists(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let output = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output();
-        match output {
-            Ok(output) => {
-                let text = String::from_utf8_lossy(&output.stdout);
-                text.contains(&pid.to_string()) && !text.contains("No tasks")
-            }
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        let _ = pid;
-        false
-    }
+    dataman_platform::pid_is_alive(pid)
 }
 
 fn process_start_ms(pid: u32) -> Option<i64> {
@@ -136,5 +105,20 @@ mod tests {
         let current = current_process();
         assert!(process_is_alive(current.pid, current.start_ms));
         assert!(!process_is_alive(0, 0));
+    }
+
+    #[test]
+    fn finished_child_is_not_alive() {
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit", "0"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!process_is_alive(pid, 0));
     }
 }

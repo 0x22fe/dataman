@@ -15,7 +15,9 @@ use crate::error::PlatformError;
 use crate::identity::FileId;
 use crate::meta::{FileKind, FileMeta};
 use dataman_model::{DeviceCapability, DeviceClass};
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -24,16 +26,59 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetLogicalDrives,
     GetVolumeInformationW, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
     STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    TerminateProcess,
 };
 
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 
 /// No-op on Windows; placeholders are detected from attributes.
 pub fn prepare_cloud_policy() {}
+
+/// Kill this process at once. Drop does not run, and Windows Error Reporting
+/// does not hold the process open while it writes a crash dump.
+pub fn abort_process() -> ! {
+    // SAFETY: SetErrorMode only changes this process's error-dialog flags.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    }
+    // SAFETY: GetCurrentProcess returns a pseudo-handle for this process.
+    // TerminateProcess ends the process immediately.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), 99);
+    }
+    std::process::abort();
+}
+
+/// True when `pid` still names a live process.
+#[must_use]
+pub fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: OpenProcess with query rights does not take ownership of the pid.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut code = 0;
+    // SAFETY: `handle` is a live process handle and `code` is a valid out pointer.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+    // SAFETY: `handle` was returned by OpenProcess and is not used again.
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && code == STILL_ACTIVE as u32
+}
 
 /// Metadata without following a reparse point.
 pub fn metadata(path: &Path) -> Result<FileMeta, PlatformError> {

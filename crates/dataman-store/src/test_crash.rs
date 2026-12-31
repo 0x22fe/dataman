@@ -1,7 +1,7 @@
 //! Test-only crash points. Inactive unless `DATAMAN_TEST_CRASH` is set.
 //!
 //! The kill-at-every-step tests set that variable to a step number. When the
-//! process reaches that step it aborts, so Drop does not run.
+//! process reaches that step it is killed, so Drop does not run.
 //! `DATAMAN_TEST_CRASH_REPORT` asks a finished run to record how many steps it
 //! reached.
 
@@ -43,6 +43,6 @@ fn hit() {
     }
     let seen = STEP.fetch_add(1, Ordering::SeqCst) + 1;
     if crash.and_then(|spec| spec.parse::<usize>().ok()) == Some(seen) {
-        std::process::abort();
+        dataman_platform::abort_process();
     }
 }
