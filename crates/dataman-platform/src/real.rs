@@ -8,6 +8,7 @@ use crate::error::PlatformError;
 use crate::fs::FileSystem;
 use crate::identity::FileId;
 use crate::meta::{DirEntry, FileKind, FileMeta, TrashReceipt};
+use crate::reader::FileReader;
 use crate::timeout::{DEVICE_QUERY_TIMEOUT, with_timeout};
 
 /// Operating-system file access.
@@ -72,13 +73,41 @@ impl FileSystem for RealFs {
     }
 
     fn read(&self, path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError> {
+        let mut reader = self.open_read(path)?;
+        let mut bytes = Vec::new();
+        let mut buf = vec![0_u8; 1024 * 1024];
+        loop {
+            if let Some(max) = max_bytes
+                && bytes.len() as u64 >= max
+            {
+                break;
+            }
+            let want = if let Some(max) = max_bytes {
+                let remaining = max.saturating_sub(bytes.len() as u64);
+                remaining.min(buf.len() as u64) as usize
+            } else {
+                buf.len()
+            };
+            if want == 0 {
+                break;
+            }
+            let n = reader.read(&mut buf[..want])?;
+            if n == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..n]);
+        }
+        Ok(bytes)
+    }
+
+    fn open_read(&self, path: &Path) -> Result<Box<dyn FileReader>, PlatformError> {
         #[cfg(unix)]
         {
-            crate::sys::unix::read(path, max_bytes)
+            crate::sys::unix::open_read(path)
         }
         #[cfg(windows)]
         {
-            crate::sys::windows::read(path, max_bytes)
+            crate::sys::windows::open_read(path)
         }
     }
 

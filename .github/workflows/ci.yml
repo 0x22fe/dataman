@@ -118,6 +118,9 @@ jobs:
         run: cargo nextest run --workspace --target ${{ matrix.target }} --profile ci
       - name: Doc tests
         run: cargo test --workspace --doc --target ${{ matrix.target }}
+      - name: Analysis benchmarks
+        if: matrix.name == 'linux-x64'
+        run: cargo test --workspace --release --target ${{ matrix.target }} -- --ignored --nocapture
       # A third Apple Silicon job is often cancelled before GitHub assigns a
       # runner. Run the macOS hook self-test on the Intel job, which has been
       # getting a machine in this repository.

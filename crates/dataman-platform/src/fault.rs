@@ -2,13 +2,14 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::device::DeviceInfo;
 use crate::error::PlatformError;
 use crate::fs::FileSystem;
 use crate::meta::{DirEntry, FileMeta, TrashReceipt};
+use crate::reader::FileReader;
 
 /// Call that a fault can target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub enum FsOp {
     ReadDir,
     /// File read.
     Read,
+    /// Open a file for sequential reads.
+    OpenRead,
+    /// One sequential read of an open file.
+    ReadChunk,
     /// Create a new file.
     WriteNew,
     /// Create a directory.
@@ -69,12 +74,16 @@ pub struct Fault {
     pub kind: FaultKind,
 }
 
-/// File system that wraps another and injects faults.
-pub struct FaultFs<F> {
-    inner: F,
+struct FaultState {
     queue: Mutex<VecDeque<Fault>>,
     hang: Mutex<bool>,
     hang_cv: Condvar,
+}
+
+/// File system that wraps another and injects faults.
+pub struct FaultFs<F> {
+    inner: F,
+    state: Arc<FaultState>,
 }
 
 impl<F> FaultFs<F> {
@@ -83,33 +92,42 @@ impl<F> FaultFs<F> {
     pub fn new(inner: F) -> Self {
         Self {
             inner,
-            queue: Mutex::new(VecDeque::new()),
-            hang: Mutex::new(false),
-            hang_cv: Condvar::new(),
+            state: Arc::new(FaultState {
+                queue: Mutex::new(VecDeque::new()),
+                hang: Mutex::new(false),
+                hang_cv: Condvar::new(),
+            }),
         }
     }
 
     /// Queue a fault. Faults fire in order, one per matching call.
     pub fn push(&self, fault: Fault) {
-        if let Ok(mut queue) = self.queue.lock() {
+        if let Ok(mut queue) = self.state.queue.lock() {
             queue.push_back(fault);
         }
     }
 
     /// Release every hanging call.
     pub fn release_hangs(&self) {
-        if let Ok(mut hanging) = self.hang.lock() {
-            *hanging = false;
-            self.hang_cv.notify_all();
-        }
+        self.state.release_hangs();
     }
 
     /// True when a call is currently blocked on a hang fault.
     #[must_use]
     pub fn is_hanging(&self) -> bool {
-        self.hang.lock().map(|hanging| *hanging).unwrap_or(false)
+        self.state
+            .hang
+            .lock()
+            .map(|hanging| *hanging)
+            .unwrap_or(false)
     }
 
+    fn apply(&self, op: FsOp, path: &Path) -> Result<(), PlatformError> {
+        self.state.apply(op, path)
+    }
+}
+
+impl FaultState {
     fn take_fault(&self, op: FsOp) -> Option<FaultKind> {
         let mut queue = self.queue.lock().ok()?;
         let index = queue
@@ -148,6 +166,30 @@ impl<F> FaultFs<F> {
             }
         }
     }
+
+    fn release_hangs(&self) {
+        if let Ok(mut hanging) = self.hang.lock() {
+            *hanging = false;
+            self.hang_cv.notify_all();
+        }
+    }
+}
+
+struct FaultReader {
+    inner: Box<dyn FileReader>,
+    state: Arc<FaultState>,
+}
+
+impl FileReader for FaultReader {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, PlatformError> {
+        let path = self.inner.path().to_path_buf();
+        self.state.apply(FsOp::ReadChunk, &path)?;
+        self.inner.read(buf)
+    }
+
+    fn path(&self) -> &Path {
+        self.inner.path()
+    }
 }
 
 impl<F: FileSystem> FileSystem for FaultFs<F> {
@@ -164,6 +206,15 @@ impl<F: FileSystem> FileSystem for FaultFs<F> {
     fn read(&self, path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError> {
         self.apply(FsOp::Read, path)?;
         self.inner.read(path, max_bytes)
+    }
+
+    fn open_read(&self, path: &Path) -> Result<Box<dyn FileReader>, PlatformError> {
+        self.apply(FsOp::OpenRead, path)?;
+        let inner = self.inner.open_read(path)?;
+        Ok(Box::new(FaultReader {
+            inner,
+            state: Arc::clone(&self.state),
+        }))
     }
 
     fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {

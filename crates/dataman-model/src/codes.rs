@@ -80,6 +80,8 @@ impl DeviceCapability {
     pub const READ_ONLY: i64 = 1 << 4;
     /// Volume is a spinning disk.
     pub const SPINNING_DISK: i64 = 1 << 5;
+    /// Volume is solid-state. Used by the worker layer to pick reader counts.
+    pub const SOLID_STATE: i64 = 1 << 6;
 }
 
 code_enum! {

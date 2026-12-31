@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use dataman_platform::{
-    DataFolderExclusion, Fault, FaultFs, FaultKind, FileKind, FileSystem, FsOp, RealFs,
+    DataFolderExclusion, Fault, FaultFs, FaultKind, FileKind, FileReader, FileSystem, FsOp, RealFs,
     RecordedPath, compare_recorded_change, observe_path, path_is_network, wait_until,
 };
 
@@ -261,6 +261,30 @@ fn windows_recycle_bin_round_trip() {
         .expect("recycled file is in the Recycle Bin");
     fs.restore_from_trash(&found).unwrap();
     assert_eq!(fs.read(&file, None).unwrap(), b"recycle");
+}
+
+#[test]
+fn sequential_open_reads_in_blocks() {
+    let dir = temp_dir();
+    let fs = RealFs::new();
+    let file = dir.join("blocks.bin");
+    let payload = vec![7_u8; 1500];
+    fs.write_new(&file, &payload).unwrap();
+    let mut reader = fs.open_read(&file).unwrap();
+    let mut first = [0_u8; 1024];
+    let n = reader.read(&mut first).unwrap();
+    assert_eq!(n, 1024);
+    let mut rest = Vec::new();
+    loop {
+        let mut buf = [0_u8; 256];
+        let n = FileReader::read(&mut *reader, &mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        rest.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(rest.len(), 476);
+    assert_eq!(fs.read(&file, None).unwrap(), payload);
 }
 
 #[test]

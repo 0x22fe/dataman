@@ -32,6 +32,15 @@ logs-path = Los registros se guardan en { $path }
 logs-export-preview = Revise esta exportación anonimizada antes de guardarla.
 logs-export-saved = Los registros anonimizados se guardaron en { $path }
 
+busy = Ocupado
+waiting-for-device = Esperando a { $device }: { $seconds } s
+stuck-keep-waiting = Seguir esperando
+stuck-skip-file = Omitir este archivo
+stuck-skip-device = Omitir este dispositivo
+device-unavailable = { $device } no está disponible
+analysis-cancelled = Análisis cancelado
+analysis-timed-out = La lectura agotó el tiempo
+
 month-1 = enero
 month-2 = febrero
 month-3 = marzo

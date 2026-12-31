@@ -6,6 +6,7 @@ use crate::device::DeviceInfo;
 use crate::error::PlatformError;
 use crate::identity::FileId;
 use crate::meta::{DirEntry, FileMeta, TrashReceipt};
+use crate::reader::FileReader;
 
 /// All file access goes through this trait.
 ///
@@ -32,6 +33,14 @@ pub trait FileSystem: Send + Sync {
     ///
     /// Returns [`PlatformError::CloudPlaceholder`] for an online-only file.
     fn read(&self, path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError>;
+
+    /// Open a regular file for sequential 1 MB reads. Cloud placeholders are
+    /// refused, never downloaded. Symlinks are refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError::CloudPlaceholder`] for an online-only file.
+    fn open_read(&self, path: &Path) -> Result<Box<dyn FileReader>, PlatformError>;
 
     /// Create a new file. Fails if `path` already exists.
     ///

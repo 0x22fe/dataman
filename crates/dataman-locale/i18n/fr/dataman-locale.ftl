@@ -32,6 +32,15 @@ logs-path = Les journaux sont enregistrés dans { $path }
 logs-export-preview = Vérifiez cet export anonymisé avant de l'enregistrer.
 logs-export-saved = Les journaux anonymisés ont été enregistrés dans { $path }
 
+busy = Occupé
+waiting-for-device = En attente de { $device } : { $seconds } s
+stuck-keep-waiting = Continuer d'attendre
+stuck-skip-file = Ignorer ce fichier
+stuck-skip-device = Ignorer ce périphérique
+device-unavailable = { $device } est indisponible
+analysis-cancelled = Analyse annulée
+analysis-timed-out = Lecture expirée
+
 month-1 = janvier
 month-2 = février
 month-3 = mars

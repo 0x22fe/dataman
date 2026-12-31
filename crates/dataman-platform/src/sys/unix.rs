@@ -6,7 +6,7 @@ use std::ffi::{CString, OsStr};
 #[cfg(not(target_os = "macos"))]
 use std::fs;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -116,8 +116,8 @@ fn is_dataless(stat: &libc::stat) -> bool {
     }
 }
 
-/// Read a regular file without following a symlink.
-pub fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformError> {
+/// Open a regular file for sequential reads without following a symlink.
+pub fn open_read(path: &Path) -> Result<Box<dyn crate::reader::FileReader>, PlatformError> {
     let meta = metadata(path)?;
     if meta.kind == FileKind::Symlink {
         return Err(PlatformError::io(
@@ -130,22 +130,15 @@ pub fn read(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, PlatformErro
             path: path.to_path_buf(),
         });
     }
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
         .map_err(|source| PlatformError::io(path, source))?;
-    let mut bytes = Vec::new();
-    if let Some(max) = max_bytes {
-        let mut limited = file.take(max);
-        limited
-            .read_to_end(&mut bytes)
-            .map_err(|source| PlatformError::io(path, source))?;
-    } else {
-        file.read_to_end(&mut bytes)
-            .map_err(|source| PlatformError::io(path, source))?;
-    }
-    Ok(bytes)
+    Ok(Box::new(crate::reader::OsFileReader::new(
+        path.to_path_buf(),
+        file,
+    )))
 }
 
 /// Create a new file without overwrite.
@@ -439,6 +432,11 @@ fn device_from_parts(
     if fs_type.eq_ignore_ascii_case("apfs") {
         capabilities |= DeviceCapability::NORMALIZES_NAMES;
     }
+    match media_kind(&source) {
+        Some(true) => capabilities |= DeviceCapability::SPINNING_DISK,
+        Some(false) => capabilities |= DeviceCapability::SOLID_STATE,
+        None => {}
+    }
     DeviceInfo {
         stable_key: if source.is_empty() {
             format!("mount:{}", mount_path.display())
@@ -495,6 +493,85 @@ fn widen_u64<T: TryInto<u64>>(value: T) -> u64 {
 
 fn widen_u32<T: TryInto<u32>>(value: T) -> u32 {
     value.try_into().unwrap_or(0)
+}
+
+/// `Some(true)` when the source is a spinning disk, `Some(false)` when it is
+/// solid-state, and `None` when the OS does not say.
+fn media_kind(source: &str) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_rotational(source)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_rotational(source)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = source;
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_rotational(source: &str) -> Option<bool> {
+    let name = source.strip_prefix("/dev/")?;
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let candidates = [
+        format!("/sys/block/{name}/queue/rotational"),
+        format!("/sys/class/block/{name}/queue/rotational"),
+        format!("/sys/class/block/{name}/../queue/rotational"),
+    ];
+    for path in candidates {
+        if let Ok(text) = fs::read_to_string(&path) {
+            return match text.trim() {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn macos_rotational(source: &str) -> Option<bool> {
+    let name = source.strip_prefix("/dev/")?;
+    let disk = if let Some(index) = name.find('s') {
+        // disk1s2 -> disk1
+        if name.starts_with("disk") {
+            let rest = &name[4..];
+            if let Some(s) = rest.find('s') {
+                format!("disk{}", &rest[..s])
+            } else {
+                name.to_string()
+            }
+        } else {
+            name[..index].to_string()
+        }
+    } else {
+        name.to_string()
+    };
+    let path = format!("/dev/{disk}");
+    let c_path = CString::new(path).ok()?;
+    // SAFETY: opening a disk device for ioctl; failure is reported as unknown.
+    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY) };
+    if fd < 0 {
+        return None;
+    }
+    let mut solid: u32 = 0;
+    // DKIOCISSOLIDSTATE = _IOR('d', 90, uint32_t) on Darwin.
+    const DKIOCISSOLIDSTATE: libc::c_ulong = 0x4004_645a;
+    // SAFETY: `fd` is open and `solid` is a live u32.
+    let rc = unsafe { libc::ioctl(fd, DKIOCISSOLIDSTATE, &mut solid) };
+    // SAFETY: `fd` was returned by open.
+    unsafe {
+        libc::close(fd);
+    }
+    if rc != 0 {
+        return None;
+    }
+    Some(solid == 0)
 }
 
 fn c_string(path: &Path) -> Result<CString, PlatformError> {

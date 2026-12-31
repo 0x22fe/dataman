@@ -16,6 +16,7 @@ mod fault;
 mod fs;
 mod identity;
 mod meta;
+mod reader;
 mod real;
 #[cfg(any(windows, test))]
 mod recycle_info;
@@ -34,6 +35,7 @@ pub use fault::{Fault, FaultFs, FaultKind, FsOp, wait_until};
 pub use fs::FileSystem;
 pub use identity::FileId;
 pub use meta::{DirEntry, FileKind, FileMeta, TrashReceipt};
+pub use reader::{FileReader, OsFileReader, WrappedReader};
 pub use real::{RealFs, path_is_network};
 pub use timeout::{DEVICE_QUERY_TIMEOUT, with_timeout};
 
