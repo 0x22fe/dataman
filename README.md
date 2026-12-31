@@ -22,7 +22,7 @@ cargo build --release
 ./target/release/dataman --version
 ```
 
-You need [Rust 1.101.0](https://rustup.rs/) or a rustup install that honours `rust-toolchain.toml`. `cargo xtask setup` installs the commit hook and the test runner, and fetches crates so later commits can run offline.
+You need [Rust 1.101.0](https://rustup.rs/) or a rustup install that honours `rust-toolchain.toml`. `cargo xtask setup` installs the commit hook and a pinned prebuilt test runner, and fetches crates so later commits can run offline.
 
 When releases exist, unsigned binaries will be published for x64 and arm64 on Linux, macOS and Windows. Browser downloads of unsigned macOS builds are blocked; a `curl` install avoids that. Windows SmartScreen warns on unsigned files.
 

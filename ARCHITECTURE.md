@@ -100,7 +100,7 @@ xtask/                developer tasks: hooks, AI test server, translation checks
 
 ## Commit hook
 
-`cargo xtask setup` sets `core.hooksPath` to `.githooks`, installs cargo-nextest 0.9.155, and runs `cargo fetch --locked`. That fetch is what lets a clean checkout, including the hook self-test clone, run the offline hook after dependencies have been downloaded once.
+`cargo xtask setup` sets `core.hooksPath` to `.githooks`, installs a pinned prebuilt cargo-nextest 0.9.155 after checking its SHA-256, and runs `cargo fetch --locked`. The nextest archive matches the host: Linux x64 or arm64 (gnu or musl), the macOS universal build, or Windows x64 or arm64. That fetch is what lets a clean checkout, including the hook self-test clone, run the offline hook after dependencies have been downloaded once.
 
 On commit, `.githooks/pre-commit` runs `cargo xtask hook`. The hook:
 
