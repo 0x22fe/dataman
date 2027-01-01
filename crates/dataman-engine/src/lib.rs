@@ -46,8 +46,9 @@ pub use history::{
 pub use home::{HomeSummary, home_summary};
 pub use plan::{
     COMMIT_BATCH, CreatePlanRequest, PlanApproveReport, PlanChangeDraft, PlanEditRequest,
-    PlanGroupDraft, PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, abandon_plan,
-    approve_plan, create_plan, edit_plan, list_plans, pause_plan, show_plan,
+    PlanGroupDraft, PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest,
+    RelocateCopiedPlanRequest, abandon_plan, approve_plan, create_plan, edit_plan, list_plans,
+    pause_plan, relocate_copied_plan, show_plan,
 };
 pub use session::{
     COMMAND_QUEUE_LIMIT, EngineSession, SessionCommand, SessionSendError, SessionSnapshot,

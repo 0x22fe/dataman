@@ -2,8 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -521,6 +521,7 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let steps = count_crash_steps();
     assert!(steps > 0, "crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_kind_plan());
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
     // Each step waits on two `dataman` processes, so extra workers still help
@@ -541,7 +542,9 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) = kill_resume_and_compare(step, expected.as_ref()) {
+                    if let Err(message) =
+                        kill_resume_and_compare(step, expected.as_ref(), template.as_ref())
+                    {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -608,8 +611,9 @@ fn count_crash_steps() -> usize {
 fn kill_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(PathBuf, String, String, PathBuf),
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_kind_plan();
+    let (home, id, digest, tree) = clone_kind_plan(template);
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
     let output = commit
@@ -778,6 +782,96 @@ fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
     .unwrap();
     drop(store);
     (home, shown.id, approved.digest, tree)
+}
+
+/// Copy a prepared crash-test home and point the copied plan at the new paths.
+fn clone_kind_plan(
+    template: &(PathBuf, String, String, PathBuf),
+) -> (PathBuf, String, String, PathBuf) {
+    let (from_home, id, _digest, _tree) = template;
+    let home = isolated_data_home();
+    copy_prepared_home(from_home, &home);
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let approved = dataman_engine::relocate_copied_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::RelocateCopiedPlanRequest {
+            plan_id: id.clone(),
+            from_home: from_home.clone(),
+            to_home: home.clone(),
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    drop(store);
+    (
+        home.clone(),
+        id.clone(),
+        approved.digest,
+        home.join("files"),
+    )
+}
+
+fn copy_prepared_home(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    let mut links = HashMap::new();
+    copy_tree_preserving_links(&from.join("files"), &to.join("files"), &mut links);
+    copy_dir_all(&expected_data_dir(from), &expected_data_dir(to));
+}
+
+fn copy_tree_preserving_links(from: &Path, to: &Path, links: &mut HashMap<Vec<u8>, PathBuf>) {
+    fs::create_dir_all(to).unwrap();
+    let fs_impl = dataman_platform::RealFs::new();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let source = entry.path();
+        let dest = to.join(entry.file_name());
+        let meta = fs_impl.metadata(&source).unwrap();
+        if meta.kind == dataman_platform::FileKind::Directory {
+            copy_tree_preserving_links(&source, &dest, links);
+            continue;
+        }
+        if let Some(file_id) = meta.file_id.as_ref() {
+            let key = file_id.as_bytes().to_vec();
+            if let Some(existing) = links.get(&key) {
+                fs::hard_link(existing, &dest).unwrap();
+                continue;
+            }
+            fs::copy(&source, &dest).unwrap();
+            preserve_mtime(&source, &dest);
+            links.insert(key, dest);
+            continue;
+        }
+        fs::copy(&source, &dest).unwrap();
+        preserve_mtime(&source, &dest);
+    }
+}
+
+fn copy_dir_all(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let source = entry.path();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&source, &dest);
+        } else {
+            fs::copy(&source, &dest).unwrap();
+        }
+    }
+}
+
+fn preserve_mtime(from: &Path, to: &Path) {
+    let modified = fs::metadata(from).unwrap().modified().unwrap();
+    File::options()
+        .write(true)
+        .open(to)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
 }
 
 fn draft(

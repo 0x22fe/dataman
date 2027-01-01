@@ -15,8 +15,8 @@ use dataman_model::{
 };
 use dataman_store::{
     CatalogHealth, CatalogOptions, CatalogWrite, DataDir, DeviceRow, FileChangeDone,
-    FileChangeInsert, IssueRow, OperationFinish, OperationProgress, OperationStart, PlanInsert,
-    ScanInsert, Store, sqlite_version_ok,
+    FileChangeDraft, FileChangeInsert, FileChangeRetarget, IssueRow, OperationFinish,
+    OperationProgress, OperationStart, PlanInsert, ScanInsert, Store, sqlite_version_ok,
 };
 use rusqlite::Connection;
 
@@ -651,6 +651,86 @@ fn queue_issue_batch(store: &Store, scan_id: i64, batch: i64) {
             }))
             .unwrap();
     }
+}
+
+#[test]
+fn retarget_file_changes_rewrites_paths_and_snapshots() {
+    let dir = temp_dir("retarget");
+    let store = open_store(&dir);
+    let plan_id = [9_u8; 16];
+    store
+        .journal()
+        .insert_plan(PlanInsert {
+            id: plan_id,
+            kind: PlanKind::Organize,
+            state: PlanState::Ready,
+            revision: 1,
+            cataloged_ms: 1,
+            config_json: "{}".to_string(),
+            app_version: "0.1.0".to_string(),
+        })
+        .unwrap();
+    let change_id = store
+        .journal()
+        .insert_file_change_draft(FileChangeDraft {
+            plan_id,
+            group_id: None,
+            sequence: 1,
+            depends_on: None,
+            kind: ChangeKind::Rename,
+            approval: Approval::Approved,
+            state: ChangeState::Planned,
+            old_path: Some(StoredPath::from_stored_bytes(b"/from/old.txt".to_vec()).unwrap()),
+            new_path: Some(StoredPath::from_stored_bytes(b"/from/new.txt".to_vec()).unwrap()),
+            old_file_id: Some(b"inode-1".to_vec()),
+            old_size: Some(4),
+            old_mtime_ns: Some(10),
+            old_sha256: Some([1_u8; 32]),
+            old_meta_json: Some("{\"mode\":420}".to_string()),
+            keeper_path: None,
+            clash_style: None,
+            volume_stable_key: Some("vol-1".to_string()),
+        })
+        .unwrap();
+    store
+        .journal()
+        .retarget_file_changes(vec![FileChangeRetarget {
+            id: change_id,
+            old_path: Some(StoredPath::from_stored_bytes(b"/to/old.txt".to_vec()).unwrap()),
+            new_path: Some(StoredPath::from_stored_bytes(b"/to/new.txt".to_vec()).unwrap()),
+            keeper_path: None,
+            old_file_id: Some(b"inode-2".to_vec()),
+            old_size: Some(4),
+            old_mtime_ns: Some(11),
+            old_sha256: Some([2_u8; 32]),
+            old_meta_json: Some("{\"mode\":420}".to_string()),
+            volume_stable_key: Some("vol-1".to_string()),
+        }])
+        .unwrap();
+    let changes = store
+        .journal()
+        .reader()
+        .unwrap()
+        .plan_file_changes(&plan_id)
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        changes[0].old_path.as_deref(),
+        Some(b"/to/old.txt".as_slice())
+    );
+    assert_eq!(
+        changes[0].new_path.as_deref(),
+        Some(b"/to/new.txt".as_slice())
+    );
+    assert_eq!(
+        changes[0].old_file_id.as_deref(),
+        Some(b"inode-2".as_slice())
+    );
+    assert_eq!(changes[0].old_mtime_ns, Some(11));
+    assert_eq!(
+        changes[0].old_sha256.as_deref(),
+        Some([2_u8; 32].as_slice())
+    );
 }
 
 #[test]

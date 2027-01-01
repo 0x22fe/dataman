@@ -10,9 +10,9 @@ use dataman_model::{
 };
 use dataman_platform::{DataFolderExclusion, FileKind, FileSystem};
 use dataman_store::{
-    ApprovalInsert, FileChangeDraft, OperationFinish, OperationProgress, OperationStart,
-    PlanFileChange, PlanGroupInsert, PlanInsert, PlanRow, Store, parse_plan_id, plan_id_hex,
-    plan_kind_name, plan_state_name,
+    ApprovalInsert, FileChangeDraft, FileChangeRetarget, OperationFinish, OperationProgress,
+    OperationStart, PlanFileChange, PlanGroupInsert, PlanInsert, PlanRow, Store, parse_plan_id,
+    plan_id_hex, plan_kind_name, plan_state_name,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -284,6 +284,99 @@ pub fn create_plan(
             record: false,
         },
     )
+}
+
+/// Point a copied crash-test plan at another home.
+#[derive(Debug, Clone)]
+pub struct RelocateCopiedPlanRequest {
+    /// Plan id.
+    pub plan_id: String,
+    /// Home the plan was prepared in.
+    pub from_home: PathBuf,
+    /// Home the files and journal were copied to.
+    pub to_home: PathBuf,
+    /// Front end.
+    pub source: OperationSource,
+    /// Application version.
+    pub app_version: String,
+}
+
+/// Rewrite a copied plan so its paths and snapshots match `to_home`.
+///
+/// Crash tests prepare one home, copy it for each kill, then call this so the
+/// copied journal names the copied files. Approval is stored again because the
+/// digest includes paths and file identity.
+///
+/// # Errors
+///
+/// Returns [`EngineError`] when a stored path is outside `from_home` or the
+/// journal cannot be updated.
+pub fn relocate_copied_plan(
+    store: &Store,
+    fs: &dyn FileSystem,
+    request: RelocateCopiedPlanRequest,
+) -> Result<PlanApproveReport, EngineError> {
+    require_changes(store)?;
+    let plan = load_plan(store, Some(&request.plan_id))?;
+    refuse_closed(&plan)?;
+    let changes = store.journal().reader()?.plan_file_changes(&plan.id)?;
+    let mut retargets = Vec::with_capacity(changes.len());
+    for change in &changes {
+        let old_path = rebase_stored_path(
+            change.old_path.as_deref(),
+            &request.from_home,
+            &request.to_home,
+        )?;
+        let new_path = rebase_stored_path(
+            change.new_path.as_deref(),
+            &request.from_home,
+            &request.to_home,
+        )?;
+        let keeper_path = rebase_stored_path(
+            change.keeper_path.as_deref(),
+            &request.from_home,
+            &request.to_home,
+        )?;
+        let snapshot_path = old_path.as_ref().map(StoredPath::to_path_buf).transpose()?;
+        let snapshot = snapshot_old(fs, snapshot_path.as_deref())?;
+        retargets.push(FileChangeRetarget {
+            id: change.id,
+            old_path,
+            new_path,
+            keeper_path,
+            old_file_id: snapshot.file_id,
+            old_size: snapshot.size,
+            old_mtime_ns: snapshot.mtime_ns,
+            old_sha256: snapshot.sha256,
+            old_meta_json: change.old_meta_json.clone().or(snapshot.meta_json),
+            volume_stable_key: snapshot.volume,
+        });
+    }
+    store.journal().retarget_file_changes(retargets)?;
+    approve_plan(
+        store,
+        Some(&request.plan_id),
+        ApprovalChannel::Cli,
+        request.source,
+        &request.app_version,
+    )
+}
+
+fn rebase_stored_path(
+    bytes: Option<&[u8]>,
+    from_home: &Path,
+    to_home: &Path,
+) -> Result<Option<StoredPath>, EngineError> {
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let path = stored_to_path(bytes)?;
+    let rest = path
+        .strip_prefix(from_home)
+        .map_err(|_| EngineError::Safety {
+            message: format!("{} is outside the copied home", path.display()),
+        })?;
+    Ok(Some(StoredPath::from_path(to_home.join(rest))?))
 }
 
 /// Inputs for listing plans.

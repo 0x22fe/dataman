@@ -47,9 +47,9 @@ pub use journal::{
     OperationProgress, OperationRow, OperationStart, PlanInsert, WizardRow,
 };
 pub use journal_plan::{
-    ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeStart, PlanFileChange,
-    PlanGroupInsert, PlanGroupRow, PlanRow, parse_plan_id, plan_id_from_bytes, plan_id_hex,
-    plan_kind_name, plan_state_name,
+    ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeRetarget,
+    FileChangeStart, PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow, parse_plan_id,
+    plan_id_from_bytes, plan_id_hex, plan_kind_name, plan_state_name,
 };
 pub use json_file::{Loaded, load_json, save_json};
 pub use keys::{file_key, path_key, sha256_key};

@@ -169,6 +169,31 @@ pub struct PlanFileChange {
     pub error_message: Option<String>,
 }
 
+/// Paths and disk snapshot written when a copied plan is pointed at a new home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileChangeRetarget {
+    /// Change id.
+    pub id: i64,
+    /// Old path after the copy.
+    pub old_path: Option<StoredPath>,
+    /// New path after the copy.
+    pub new_path: Option<StoredPath>,
+    /// Keeper path after the copy.
+    pub keeper_path: Option<StoredPath>,
+    /// Identity of the copied file.
+    pub old_file_id: Option<Vec<u8>>,
+    /// Size of the copied file.
+    pub old_size: Option<i64>,
+    /// Modification time of the copied file.
+    pub old_mtime_ns: Option<i64>,
+    /// Hash of the copied file.
+    pub old_sha256: Option<[u8; 32]>,
+    /// Metadata JSON of the copied file.
+    pub old_meta_json: Option<String>,
+    /// Volume stable key for the file key.
+    pub volume_stable_key: Option<String>,
+}
+
 /// Fields written when a change starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileChangeStart {
@@ -491,6 +516,69 @@ pub(crate) fn open_file_changes(
                 || change.state == ChangeState::NeedsAttention.code()
         })
         .collect())
+}
+
+pub(crate) fn retarget_file_changes(
+    connection: &Connection,
+    path: &Path,
+    changes: &[FileChangeRetarget],
+) -> Result<(), StoreError> {
+    let tx = connection
+        .unchecked_transaction()
+        .map_err(|error| db_error(path, error))?;
+    for change in changes {
+        if change.old_path.is_none() && change.new_path.is_none() {
+            return Err(StoreError::Invalid {
+                path: path.to_path_buf(),
+                location: "file_change".to_string(),
+                message: "old_path or new_path is required".to_string(),
+            });
+        }
+        let old_key = change
+            .old_path
+            .as_ref()
+            .map(|stored| path_key(stored.as_bytes()));
+        let new_key = change
+            .new_path
+            .as_ref()
+            .map(|stored| path_key(stored.as_bytes()));
+        let file = match (&change.volume_stable_key, &change.old_file_id) {
+            (Some(volume), Some(file_id)) => Some(file_key(volume, file_id)),
+            _ => None,
+        };
+        tx.execute(
+            "UPDATE file_change SET
+                old_path = ?1,
+                new_path = ?2,
+                keeper_path = ?3,
+                old_file_id = ?4,
+                old_size = ?5,
+                old_mtime_ns = ?6,
+                old_sha256 = ?7,
+                old_meta_json = ?8,
+                old_path_key = ?9,
+                new_path_key = ?10,
+                file_key = ?11
+             WHERE id = ?12",
+            params![
+                change.old_path.as_ref().map(StoredPath::as_bytes),
+                change.new_path.as_ref().map(StoredPath::as_bytes),
+                change.keeper_path.as_ref().map(StoredPath::as_bytes),
+                change.old_file_id.as_deref(),
+                change.old_size,
+                change.old_mtime_ns,
+                change.old_sha256.as_ref().map(|hash| hash.as_slice()),
+                change.old_meta_json,
+                old_key,
+                new_key,
+                file,
+                change.id,
+            ],
+        )
+        .map_err(|error| db_error(path, error))?;
+    }
+    tx.commit().map_err(|error| db_error(path, error))?;
+    Ok(())
 }
 
 pub(crate) fn mark_change_started(

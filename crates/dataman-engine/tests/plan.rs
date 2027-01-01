@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use dataman_engine::{
     CommitControl, CommitRequest, CrashWhen, CreatePlanRequest, EngineError, PlanChangeDraft,
-    PlanEditRequest, PlanGroupDraft, PlanShowRequest, approve_plan, commit_plan, create_plan,
-    edit_plan, resume_plan, show_plan,
+    PlanEditRequest, PlanGroupDraft, PlanShowRequest, RelocateCopiedPlanRequest, approve_plan,
+    commit_plan, create_plan, edit_plan, relocate_copied_plan, resume_plan, show_plan,
 };
 use dataman_model::{ApprovalChannel, ChangeKind, OperationSource, PlanKind};
 use dataman_platform::{FolderWatch, RealFs};
@@ -164,6 +164,90 @@ fn edit_cancels_approval() {
     ));
     assert!(from.exists());
     assert!(!to.exists());
+}
+
+#[test]
+fn copied_plan_relocates_and_commits() {
+    let from_home = temp_dir("relocate-from");
+    let to_home = temp_dir("relocate-to");
+    let from_tree = from_home.join("files");
+    fs::create_dir_all(&from_tree).unwrap();
+    let store = open_store(&from_home.join("data"));
+    let (id, _digest, from, to) = make_rename_plan(&store, &from_tree);
+    drop(store);
+    fs::create_dir_all(to_home.join("files")).unwrap();
+    fs::copy(
+        from_tree.join("old.txt"),
+        to_home.join("files").join("old.txt"),
+    )
+    .unwrap();
+    copy_dir_all(&from_home.join("data"), &to_home.join("data"));
+    let store = open_store(&to_home.join("data"));
+    let relocated = relocate_copied_plan(
+        &store,
+        &RealFs::new(),
+        RelocateCopiedPlanRequest {
+            plan_id: id.clone(),
+            from_home: from_home.clone(),
+            to_home: to_home.clone(),
+            source: OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    commit_plan(
+        &store,
+        Arc::new(RealFs::new()),
+        request_commit(&id, &relocated.digest),
+        &CommitControl::new(),
+    )
+    .unwrap();
+    assert!(!to_home.join("files").join("old.txt").exists());
+    assert_eq!(
+        fs::read(to_home.join("files").join("new.txt")).unwrap(),
+        b"hello-plan"
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"hello-plan");
+    assert!(!to.exists());
+}
+
+#[test]
+fn copied_plan_outside_home_is_refused() {
+    let from_home = temp_dir("relocate-outside-from");
+    let to_home = temp_dir("relocate-outside-to");
+    let tree = temp_dir("relocate-outside-tree");
+    let store = open_store(&from_home.join("data"));
+    let (id, _digest, _from, _to) = make_rename_plan(&store, &tree);
+    let error = relocate_copied_plan(
+        &store,
+        &RealFs::new(),
+        RelocateCopiedPlanRequest {
+            plan_id: id,
+            from_home,
+            to_home,
+            source: OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, EngineError::Safety { .. }),
+        "expected safety error, got {error:?}"
+    );
+}
+
+fn copy_dir_all(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let source = entry.path();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_all(&source, &dest);
+        } else {
+            fs::copy(&source, &dest).unwrap();
+        }
+    }
 }
 
 #[test]
