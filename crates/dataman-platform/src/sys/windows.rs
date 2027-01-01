@@ -455,6 +455,27 @@ fn open_handle(path: &Path, wide: &[u16]) -> Result<HANDLE, PlatformError> {
     Ok(handle)
 }
 
+/// Clone `from` to `to` when ReFS block cloning is available.
+///
+/// This build reports cloning as unsupported on Windows and lets the caller
+/// store the patch with a warning. ReFS clone ioctls need extra privileges
+/// and a matching cluster layout.
+pub fn clone_file(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    if to.exists() {
+        return Err(PlatformError::AlreadyExists {
+            path: to.to_path_buf(),
+        });
+    }
+    let _ = from;
+    Err(PlatformError::io(
+        from,
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this filesystem cannot clone files",
+        ),
+    ))
+}
+
 fn close(handle: HANDLE) {
     // SAFETY: `handle` was returned by CreateFileW and is not used again.
     unsafe {

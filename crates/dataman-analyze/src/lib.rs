@@ -17,6 +17,7 @@ mod error;
 mod hash;
 mod heic;
 mod image_hash;
+mod patch;
 mod pdq;
 mod preview;
 mod reader;
@@ -38,6 +39,10 @@ pub use heic::{
 };
 pub use image_hash::{
     ImageHashError, ImageTypeHash, decode_rgb, hash_image, hash_image_with, shade_preview,
+};
+pub use patch::{
+    BuiltPatch, LARGE_PATCH_BYTES, MAX_PATCH_FILE_BYTES, PatchError, PatchHeader, build_patch,
+    hopeless_pair, parse_header, restore_bytes, saves_enough, sha256_hex,
 };
 pub use pdq::{PDQ_MATCH_LIMIT, PDQ_MIN_QUALITY, PDQ_VERSION, hamming256, pdq_hash};
 pub use preview::{PREVIEW_LIMIT_BYTES, PairPreview, preview_pair};

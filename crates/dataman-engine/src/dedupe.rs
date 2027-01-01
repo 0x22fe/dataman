@@ -105,6 +105,10 @@ pub struct DedupeSet {
     pub keep_all: bool,
     /// Preview and diff lines for a near-duplicate pair.
     pub preview: Vec<String>,
+    /// Suggested keeper path, when one copy is preferred.
+    pub keeper: String,
+    /// Bytes a suggested or offered patch would save, if known.
+    pub patch_saving_bytes: Option<u64>,
 }
 
 /// Result of creating an exact-dedupe plan.
@@ -249,6 +253,11 @@ pub fn create_dedupe_plan(
             }
         }
         names.sort_by(|left, right| right.keep.cmp(&left.keep).then(left.path.cmp(&right.path)));
+        let keeper = names
+            .iter()
+            .find(|name| name.keep)
+            .map(|name| name.path.clone())
+            .unwrap_or_default();
         report_sets.push(DedupeSet {
             title: set.title,
             reason: set.reason,
@@ -257,13 +266,29 @@ pub fn create_dedupe_plan(
             names,
             keep_all,
             preview: Vec::new(),
+            keeper,
+            patch_saving_bytes: None,
         });
     }
 
     if request.near {
         let near =
             crate::near::near_sets(store, Arc::clone(&fs), &candidates, &roots, &request.types)?;
-        for set in near {
+        for mut set in near {
+            let group_index = groups.len();
+            crate::patch::apply_near_patches(
+                store,
+                fs.as_ref(),
+                &mut set,
+                &candidates,
+                &mut crate::patch::NearPatchSink {
+                    removal: request.removal,
+                    group_index,
+                    changes: &mut changes,
+                    removals: &mut removals,
+                    bytes_freed: &mut bytes_freed,
+                },
+            )?;
             groups.push(PlanGroupDraft {
                 title: set.title.clone(),
                 reason: set.reason.clone(),

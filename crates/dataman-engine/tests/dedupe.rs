@@ -333,6 +333,38 @@ fn near_text_sets_keep_every_copy_and_are_not_transitive() {
 }
 
 #[test]
+fn near_text_suggests_a_patch_when_it_saves_enough() {
+    let data = temp_dir("near-patch-data");
+    let tree = temp_dir("near-patch-tree");
+    let mut body = Vec::new();
+    for index in 0..120 {
+        body.extend_from_slice(
+            format!(
+                "note {index} alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\n"
+            )
+            .as_bytes(),
+        );
+    }
+    fs::write(tree.join("note.txt"), &body).unwrap();
+    let mut edited = body;
+    edited.extend_from_slice(b"extra edited line with more words for the patch\n");
+    fs::write(tree.join("note-edit.txt"), &edited).unwrap();
+    let store = open_store(&data);
+    let mut req = request(&tree);
+    req.near = true;
+    let report = create_dedupe_plan(&store, Arc::new(RealFs::new()), req).unwrap();
+    let near: Vec<_> = report
+        .sets
+        .iter()
+        .filter(|set| set.reason == "dedupe-patch-near")
+        .collect();
+    assert_eq!(near.len(), 1, "{:?}", report.sets);
+    assert!(!near[0].keep_all);
+    assert!(near[0].patch_saving_bytes.unwrap_or(0) >= 4096);
+    assert!(report.removals >= 1);
+}
+
+#[test]
 fn near_chain_does_not_join_ends_that_do_not_match() {
     let data = temp_dir("chain-data");
     let tree = temp_dir("chain-tree");

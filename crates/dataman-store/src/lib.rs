@@ -18,6 +18,7 @@ mod catalog_similarity;
 mod data_dir;
 mod error;
 mod journal;
+mod journal_patch;
 mod journal_plan;
 mod json_file;
 mod keys;
@@ -46,6 +47,7 @@ pub use journal::{
     OPERATION_UPDATE_INTERVAL_MS, OperationDetail, OperationFinish, OperationListFilter,
     OperationProgress, OperationRow, OperationStart, PlanInsert, WizardRow,
 };
+pub use journal_patch::{PatchInsert, PatchRow};
 pub use journal_plan::{
     ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeRetarget,
     FileChangeStart, PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow, parse_plan_id,

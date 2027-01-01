@@ -80,6 +80,10 @@ fn map_command(command: UiCommand) -> SessionCommand {
         UiCommand::ClearWizard => SessionCommand::ClearWizard,
         UiCommand::StartCatalog(request) => SessionCommand::StartCatalog(map_request(request)),
         UiCommand::StartDedupe(request) => SessionCommand::StartDedupe(map_dedupe(request)),
+        UiCommand::StartPatch { original, keeper } => SessionCommand::StartPatch {
+            original: PathBuf::from(original),
+            keeper: PathBuf::from(keeper),
+        },
         UiCommand::CommitPlan { id, digest } => SessionCommand::CommitPlan { id, digest },
         UiCommand::Pause => SessionCommand::Pause,
         UiCommand::Resume => SessionCommand::Resume,

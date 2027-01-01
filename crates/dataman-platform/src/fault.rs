@@ -59,6 +59,8 @@ pub enum FsOp {
     SetMtime,
     /// Set mode bits.
     SetMode,
+    /// Clone a file.
+    Clone,
 }
 
 /// Injected behaviour.
@@ -320,6 +322,11 @@ impl<F: FileSystem> FileSystem for FaultFs<F> {
     fn set_mode(&self, path: &Path, mode: u32) -> Result<(), PlatformError> {
         self.apply(FsOp::SetMode, path)?;
         self.inner.set_mode(path, mode)
+    }
+
+    fn clone_file(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.apply(FsOp::Clone, from)?;
+        self.inner.clone_file(from, to)
     }
 }
 

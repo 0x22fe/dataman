@@ -865,11 +865,15 @@ fn prepare_kind_plan() -> (IsolatedHome, String, String, PathBuf) {
                     keeper_path: Some(paths.keeper),
                     meta_json: None,
                 },
-                draft(
-                    dataman_model::ChangeKind::WritePatch,
-                    Some(paths.patch_from),
-                    Some(paths.patch_to),
-                ),
+                dataman_engine::PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: dataman_model::ChangeKind::WritePatch,
+                    old_path: Some(paths.patch_from),
+                    new_path: Some(paths.patch_to),
+                    keeper_path: Some(paths.patch_keeper),
+                    meta_json: None,
+                },
                 draft(
                     dataman_model::ChangeKind::RemoveOldName,
                     Some(paths.old_name),
@@ -916,6 +920,7 @@ struct KindTree {
     extra: PathBuf,
     patch_from: PathBuf,
     patch_to: PathBuf,
+    patch_keeper: PathBuf,
     old_name: PathBuf,
     new_name: PathBuf,
     empty: PathBuf,
@@ -951,7 +956,14 @@ fn write_kind_tree(tree: &Path) -> KindTree {
 
     let patch_from = tree.join("patch-src.txt");
     let patch_to = tree.join("patch-src.txt.patch");
-    fs::write(&patch_from, b"patch-src").unwrap();
+    let patch_keeper = tree.join("patch-keep.txt");
+    let body = b"alpha beta gamma delta epsilon zeta eta theta iota kappa\n".repeat(40);
+    fs::write(&patch_keeper, &body).unwrap();
+    let mut original = body;
+    original.extend_from_slice(b"edited line\n");
+    fs::write(&patch_from, original).unwrap();
+    set_mtime(&patch_keeper, 1_700_000_000);
+    set_mtime(&patch_from, 1_700_000_100);
 
     let old_name = tree.join("old-name.txt");
     let new_name = tree.join("new-name.txt");
@@ -971,6 +983,7 @@ fn write_kind_tree(tree: &Path) -> KindTree {
         extra,
         patch_from,
         patch_to,
+        patch_keeper,
         old_name,
         new_name,
         empty,
@@ -1815,6 +1828,335 @@ fn count_dedupe_crash_steps() -> usize {
         .trim()
         .parse()
         .expect("dedupe crash step count")
+}
+
+#[test]
+fn patch_create_restore_and_list() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let body = b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n".repeat(80);
+    fs::write(tree.join("keep.txt"), &body).unwrap();
+    let mut edited = body.clone();
+    edited.extend_from_slice(b"extra line that was edited\n");
+    fs::write(tree.join("edit.txt"), &edited).unwrap();
+    let mut create = dataman();
+    with_data_home(&mut create, &home);
+    let output = create
+        .args([
+            "patch",
+            "create",
+            tree.join("edit.txt").to_str().unwrap(),
+            tree.join("keep.txt").to_str().unwrap(),
+            "--no-watch",
+        ])
+        .output()
+        .expect("patch create");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Patch plan") || stdout.contains("Saves"),
+        "{stdout}"
+    );
+    assert!(tree.join("edit.txt").exists());
+    let id = stdout
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_string();
+    let digest = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split("Digest: ").nth(1))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    assert!(
+        approve
+            .args(["plan", "approve", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let committed = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        committed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    assert!(!tree.join("edit.txt").exists());
+    let patch = tree.join("edit.txt.patch");
+    assert!(patch.exists());
+    let mut verify = dataman();
+    with_data_home(&mut verify, &home);
+    let verified = verify
+        .args(["patch", "verify", patch.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    let verify_out = String::from_utf8_lossy(&verified.stdout);
+    assert!(
+        verify_out.contains("can't be restored") || verify_out.contains("restores exactly"),
+        "{verify_out}"
+    );
+    let mut restore = dataman();
+    with_data_home(&mut restore, &home);
+    let restore_out = restore
+        .args(["patch", "restore", patch.to_str().unwrap(), "--no-watch"])
+        .output()
+        .unwrap();
+    assert!(
+        restore_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restore_out.stderr)
+    );
+    let restore_stdout = String::from_utf8_lossy(&restore_out.stdout);
+    let restore_id = restore_stdout
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_string();
+    let restore_digest = restore_stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split("Digest: ").nth(1))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut approve_restore = dataman();
+    with_data_home(&mut approve_restore, &home);
+    assert!(
+        approve_restore
+            .args(["plan", "approve", &restore_id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let mut commit_restore = dataman();
+    with_data_home(&mut commit_restore, &home);
+    assert!(
+        commit_restore
+            .args([
+                "plan",
+                "commit",
+                &restore_id,
+                "--approve-digest",
+                &restore_digest,
+                "--no-watch",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(tree.join("edit.txt")).unwrap(), edited);
+    let mut list = dataman();
+    with_data_home(&mut list, &home);
+    let listed = list.args(["patch", "list"]).output().unwrap();
+    assert!(listed.status.success());
+}
+
+#[test]
+fn killed_patch_resumes_to_the_uninterrupted_tree() {
+    let expected = uninterrupted_patch_tree();
+    let steps = count_patch_crash_steps();
+    assert!(steps > 0, "patch crash hooks never ran");
+    let expected = Arc::new(expected);
+    let pool = HomePool::new();
+    let next = AtomicUsize::new(1);
+    let failure = Mutex::new(None);
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .saturating_mul(2)
+        .clamp(4, 16);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let step = next.fetch_add(1, Ordering::SeqCst);
+                    if step > steps {
+                        break;
+                    }
+                    if let Err(message) =
+                        kill_patch_resume_and_compare(step, expected.as_ref(), &pool)
+                    {
+                        *failure.lock().unwrap() = Some(message);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("{message}");
+    }
+}
+
+fn prepare_patch_plan() -> (IsolatedHome, String, String, PathBuf) {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let body = b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n".repeat(80);
+    fs::write(tree.join("keep.txt"), &body).unwrap();
+    let mut edited = body;
+    edited.extend_from_slice(b"extra line that was edited\n");
+    fs::write(tree.join("edit.txt"), edited).unwrap();
+    set_mtime(&tree.join("keep.txt"), 1_700_000_000);
+    set_mtime(&tree.join("edit.txt"), 1_700_000_100);
+    let fs_impl: Arc<dyn FileSystem> = Arc::new(dataman_platform::RealFs::with_trash_root(
+        home.join("trash"),
+    ));
+    let report = dataman_engine::create_patch_plan(
+        &store,
+        Arc::clone(&fs_impl),
+        dataman_engine::PatchCreateRequest {
+            original: tree.join("edit.txt"),
+            keeper: tree.join("keep.txt"),
+            force: false,
+            removal: dataman_engine::DedupeRemoval::Trash,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&report.plan.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, report.plan.id, approved.digest, tree)
+}
+
+fn uninterrupted_patch_tree() -> BTreeMap<String, Vec<u8>> {
+    let (home, id, digest, tree) = prepare_patch_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = run_dataman(commit.args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("uninterrupted patch commit");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    snapshot_tree(&tree)
+}
+
+fn count_patch_crash_steps() -> usize {
+    let (home, id, digest, _tree) = prepare_patch_plan();
+    let report = home.join("patch-crash-steps.txt");
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = run_dataman(commit.env("DATAMAN_TEST_CRASH_REPORT", &report).args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("count patch crash steps");
+    assert!(
+        output.status.success(),
+        "count run failed: stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&report)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("patch crash step count")
+}
+
+fn kill_patch_resume_and_compare(
+    step: usize,
+    expected: &BTreeMap<String, Vec<u8>>,
+    pool: &HomePool,
+) -> Result<(), String> {
+    let (home, id, digest, tree) = prepare_patch_plan();
+    let result = (|| {
+        let mut commit = dataman();
+        with_crash_home(&mut commit, &home);
+        let output = run_dataman(commit.env("DATAMAN_TEST_CRASH", step.to_string()).args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ]))
+        .map_err(|error| format!("patch step {step} spawn failed: {error}"))?;
+        if output.status.success() {
+            return Err(format!(
+                "patch step {step} finished without killing dataman"
+            ));
+        }
+        if !process_was_killed(&output.status) {
+            return Err(format!(
+                "patch step {step} failed without a kill: status {:?} stderr {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        resume_killed_plan(&home, &id, &digest, expected)?;
+        let got = snapshot_tree(&tree);
+        if got != *expected {
+            return Err(format!(
+                "patch resume after kill at crash step {step} differed from an uninterrupted run"
+            ));
+        }
+        if !tree.join("keep.txt").exists() {
+            return Err(format!("patch crash step {step} removed the keeper"));
+        }
+        Ok(())
+    })();
+    pool.adopt(home);
+    result
 }
 
 fn kill_dedupe_resume_and_compare(

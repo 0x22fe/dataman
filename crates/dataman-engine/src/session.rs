@@ -53,6 +53,13 @@ pub enum SessionCommand {
     StartCatalog(CatalogRequest),
     /// Build an exact-dedupe plan.
     StartDedupe(DedupeRequest),
+    /// Build a patch plan.
+    StartPatch {
+        /// File that will be replaced.
+        original: std::path::PathBuf,
+        /// File that stays.
+        keeper: std::path::PathBuf,
+    },
     /// Commit an approved plan.
     CommitPlan {
         /// Plan id.
@@ -327,6 +334,29 @@ fn session_loop(
                     Ok(report) => update(&shared, |snapshot| {
                         snapshot.dedupe = Some(report);
                         snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::StartPatch { original, keeper } => {
+                set_busy(&shared, true);
+                match crate::patch::create_patch_plan(
+                    &store,
+                    Arc::clone(&fs),
+                    crate::patch::PatchCreateRequest {
+                        original,
+                        keeper,
+                        force: false,
+                        removal: crate::dedupe::DedupeRemoval::Trash,
+                        watch_folders: true,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.plan = Some(report.plan);
+                        snapshot.error = report.warning;
                     }),
                     Err(error) => set_error(&shared, error),
                 }

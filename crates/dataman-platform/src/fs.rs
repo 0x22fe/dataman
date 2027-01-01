@@ -220,4 +220,21 @@ pub trait FileSystem: Send + Sync {
         let _ = (path, mode);
         Ok(())
     }
+
+    /// Clone `from` to `to` when the filesystem supports copy-on-write clones.
+    /// Fails if `to` already exists. Never follows a symlink at `from`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError`] when cloning is not supported or fails.
+    fn clone_file(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        let _ = (from, to);
+        Err(PlatformError::io(
+            from,
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "this filesystem cannot clone files",
+            ),
+        ))
+    }
 }

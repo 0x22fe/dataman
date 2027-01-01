@@ -595,6 +595,61 @@ fn macos_rotational(source: &str) -> Option<bool> {
     Some(solid == 0)
 }
 
+/// Clone `from` to `to` with the OS copy-on-write call. Never overwrites.
+pub fn clone_file(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    if to.exists() {
+        return Err(PlatformError::AlreadyExists {
+            path: to.to_path_buf(),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let src = c_string(from)?;
+        let dst = c_string(to)?;
+        // SAFETY: both paths are valid C strings; clonefile does not follow a
+        // destination that we already refused.
+        let rc = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
+        if rc == 0 {
+            return Ok(());
+        }
+        return Err(PlatformError::io(from, io::Error::last_os_error()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux_ficlone(from, to)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn linux_ficlone(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    use std::os::unix::io::AsRawFd;
+    let source = File::open(from).map_err(|source_err| PlatformError::io(from, source_err))?;
+    let dest = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|source_err| {
+            if source_err.kind() == io::ErrorKind::AlreadyExists {
+                PlatformError::AlreadyExists {
+                    path: to.to_path_buf(),
+                }
+            } else {
+                PlatformError::io(to, source_err)
+            }
+        })?;
+    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // SAFETY: both descriptors are open files; FICLONE clones extents.
+    let rc = unsafe { libc::ioctl(dest.as_raw_fd(), FICLONE, source.as_raw_fd()) };
+    if rc == 0 {
+        dest.sync_all()
+            .map_err(|source_err| PlatformError::io(to, source_err))?;
+        return Ok(());
+    }
+    drop(dest);
+    let _ = fs::remove_file(to);
+    Err(PlatformError::io(from, io::Error::last_os_error()))
+}
+
 fn c_string(path: &Path) -> Result<CString, PlatformError> {
     CString::new(path.as_os_str().as_bytes()).map_err(|_| {
         PlatformError::io(
