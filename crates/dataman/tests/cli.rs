@@ -2299,6 +2299,87 @@ fn organize_saves_a_plan_and_commit_keeps_the_same_contents() {
 }
 
 #[test]
+fn organize_without_hard_links_renames_the_file() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("shot.jpg"), jpeg_bytes()).unwrap();
+    let mut organize = dataman();
+    with_data_home(&mut organize, &home);
+    let output = organize
+        .env("DATAMAN_TEST_NO_HARDLINKS", "1")
+        .args([
+            "--json",
+            "organize",
+            tree.to_str().unwrap(),
+            "--scheme",
+            "os",
+            "--into",
+            tree.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let kinds: Vec<&str> = json["plan"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|change| change["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"rename"), "{kinds:?}");
+    assert!(!kinds.contains(&"add_hard_link"), "{kinds:?}");
+    let id = json["plan"]["id"].as_str().unwrap();
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    assert!(
+        approve
+            .args(["plan", "approve", id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let digest_out = {
+        let mut show = dataman();
+        with_data_home(&mut show, &home);
+        show.args(["--json", "plan", "show", id]).output().unwrap()
+    };
+    let digest_json: serde_json::Value = serde_json::from_slice(&digest_out.stdout).unwrap();
+    let digest = digest_json["digest"].as_str().unwrap();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let committed = commit
+        .env("DATAMAN_TEST_NO_HARDLINKS", "1")
+        .args([
+            "plan",
+            "commit",
+            id,
+            "--approve-digest",
+            digest,
+            "--no-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        committed.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&committed.stderr),
+        String::from_utf8_lossy(&committed.stdout)
+    );
+    assert!(!tree.join("shot.jpg").exists());
+    assert_eq!(
+        fs::read(tree.join("Photos").join("shot.jpg")).unwrap(),
+        jpeg_bytes()
+    );
+}
+
+#[test]
 fn organize_help_stays_english() {
     let output = dataman()
         .args(["--lang", "fr", "organize", "--help"])

@@ -108,6 +108,15 @@ fn organize_moves_a_photo_and_keeps_the_name() {
         fs::read(tree.join("Photos").join("shot.jpg")).unwrap(),
         jpeg()
     );
+    assert!(
+        report
+            .plan
+            .changes
+            .iter()
+            .any(|change| change.kind == "add_hard_link"),
+        "{:?}",
+        report.plan.changes
+    );
 }
 
 #[test]
@@ -207,33 +216,63 @@ fn organize_moves_companion_files_with_the_photo() {
 }
 
 #[test]
-fn organize_without_hard_links_still_moves_the_file() {
-    let data = temp_dir("nolink-data");
-    let tree = temp_dir("nolink-tree");
-    fs::write(tree.join("shot.jpg"), jpeg()).unwrap();
-    let store = open_store(&data);
-    // The child process in CLI tests sets this. Engine tests rename by using a
-    // request that still commits; hard links are the default on this volume.
-    let report = create_organize_plan(
-        &store,
-        Arc::new(RealFs::new()),
-        request(&tree, ClashStyle::Number),
-    )
-    .unwrap();
-    assert!(!report.plan.changes.is_empty());
-    let approved = approve_plan(
-        &store,
-        Some(&report.plan.id),
-        ApprovalChannel::Cli,
-        OperationSource::Cli,
-        "0.1.0",
-    )
-    .unwrap();
-    commit_id(&store, &report.plan.id, &approved.digest);
-    assert_eq!(
-        fs::read(tree.join("Photos").join("shot.jpg")).unwrap(),
-        jpeg()
-    );
+fn organize_clash_styles_rename_only_the_loser() {
+    let cases = [
+        (ClashStyle::Number, "report (2).pdf"),
+        (ClashStyle::OriginalFolder, "report (b).pdf"),
+        (ClashStyle::Date, "report "),
+        (ClashStyle::Month, "report "),
+        (ClashStyle::DateTime, "report "),
+        (ClashStyle::ContentCode, "report "),
+        (ClashStyle::NoRename, "report.pdf"),
+    ];
+    for (style, expected) in cases {
+        let data = temp_dir("style-data");
+        let tree = temp_dir("style-tree");
+        fs::create_dir_all(tree.join("a")).unwrap();
+        fs::create_dir_all(tree.join("b")).unwrap();
+        fs::write(tree.join("a").join("report.pdf"), b"%PDF-1.1\n").unwrap();
+        fs::write(tree.join("b").join("report.pdf"), b"%PDF-1.1\nsecond").unwrap();
+        let store = open_store(&data);
+        let report =
+            create_organize_plan(&store, Arc::new(RealFs::new()), request(&tree, style)).unwrap();
+        let renamed: Vec<_> = report.moves.iter().filter(|item| item.renamed).collect();
+        assert_eq!(renamed.len(), 1, "{style:?}: {:?}", report.moves);
+        let dest = PathBuf::from(&renamed[0].to);
+        let name = dest.file_name().unwrap().to_string_lossy();
+        if style == ClashStyle::NoRename {
+            assert_eq!(name, expected, "{style:?}: {:?}", report.moves);
+            assert!(
+                dest.parent()
+                    .and_then(|parent| parent.file_name())
+                    .is_some_and(|folder| folder == "a" || folder == "b"),
+                "{style:?}: {:?}",
+                report.moves
+            );
+        } else if expected.ends_with(".pdf") && !expected.contains(' ') {
+            assert_eq!(name, expected, "{style:?}: {:?}", report.moves);
+        } else {
+            assert!(
+                name.starts_with(expected) && name.ends_with(".pdf") && name != "report.pdf",
+                "{style:?}: {name} {:?}",
+                report.moves
+            );
+        }
+        let approved = approve_plan(
+            &store,
+            Some(&report.plan.id),
+            ApprovalChannel::Cli,
+            OperationSource::Cli,
+            "0.1.0",
+        )
+        .unwrap();
+        commit_id(&store, &report.plan.id, &approved.digest);
+        assert!(
+            tree.join("Documents").join("report.pdf").exists(),
+            "{style:?}"
+        );
+        assert!(dest.exists(), "{style:?}: {}", dest.display());
+    }
 }
 
 #[test]
