@@ -181,9 +181,12 @@ impl WorkerPool {
     }
 
     /// Acknowledge cancel at once. In-flight reads stop within 1 MB.
+    ///
+    /// The cancel flag is atomic. A busy progress lock is left for the next
+    /// progress read, so the UI thread never waits here.
     pub fn cancel(&self) {
         self.inner.cancel.cancel();
-        if let Ok(mut progress) = self.inner.progress.lock() {
+        if let Ok(mut progress) = self.inner.progress.try_lock() {
             progress.cancelled = true;
         }
     }

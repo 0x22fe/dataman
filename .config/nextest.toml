@@ -19,3 +19,14 @@ test-group = "cli-crash"
 [[profile.ci.overrides]]
 filter = "test(=killed_commit_resumes_to_the_uninterrupted_tree) | test(=killed_undo_resumes_to_the_uninterrupted_tree) | test(=killed_dedupe_resumes_to_the_uninterrupted_tree) | test(=killed_patch_resumes_to_the_uninterrupted_tree)"
 test-group = "cli-crash"
+
+# The stall tests fail if a key takes over 100 ms. Run them alone so that
+# bound measures the UI. Crash tests spawn many processes and can occupy a
+# 4-core Intel Mac. The 100 ms bound itself stays.
+[[profile.default.overrides]]
+filter = "test(=ui_stall_keys_and_quit_stay_responsive) | test(=hanging_catalog_does_not_stall_the_ui)"
+threads-required = "num-test-threads"
+
+[[profile.ci.overrides]]
+filter = "test(=ui_stall_keys_and_quit_stay_responsive) | test(=hanging_catalog_does_not_stall_the_ui)"
+threads-required = "num-test-threads"

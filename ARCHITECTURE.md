@@ -276,9 +276,9 @@ The catalog wizard walks folders, devices, analysis, archives, system and app co
 
 Progress shows files, bytes, speed, time left, current file, waiting devices and errors, with pause. During listing the screen shows a count, not a time guess. After 30 seconds of a stuck read the user can keep waiting, skip the file or skip the device.
 
-The UI thread only handles input and draws. Commands go through a bounded queue; a full queue shows busy. `dataman-tui` must not depend on the store, platform, analyze or SQLite crates. `crates/dataman-tui/clippy.toml` bans blocking calls there, and `cargo xtask check` also scans the crate for those calls. Both checks run in CI.
+The UI thread only handles input and draws. Commands go through a bounded queue; a full queue shows busy. Progress `p` pauses through an atomic flag and never waits on a catalog lock. Review `p` queues a patch plan; the session thread builds that plan. `dataman-tui` must not depend on the store, platform, analyze or SQLite crates. `crates/dataman-tui/clippy.toml` bans blocking calls there, and `cargo xtask check` also scans the crate for those calls. Both checks run in CI.
 
-The UI stall test hangs the file layer and keeps keys moving. It fails if a key takes over 100 ms to show, or if quitting takes over 2 s.
+The UI stall test hangs the file layer and keeps keys moving. It draws the hung screen once, then fails if a key takes over 100 ms to show, or if quitting takes over 2 s. The same bound covers review `p`. Nextest runs the stall tests alone, so the 100 ms bound measures the UI while crash tests are not occupying the machine.
 
 ## Planned crate layout
 
