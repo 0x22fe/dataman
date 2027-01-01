@@ -76,8 +76,8 @@ pub use sys::windows::ProcessEntry;
 
 /// List live processes.
 ///
-/// Windows reads the table with Toolhelp, so the hook self-test does not start
-/// PowerShell.
+/// Windows reads the table with `NtQuerySystemInformation`, so the hook
+/// self-test does not start PowerShell or block in a Toolhelp snapshot.
 #[cfg(windows)]
 #[must_use]
 pub fn list_processes() -> Vec<ProcessEntry> {

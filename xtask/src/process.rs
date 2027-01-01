@@ -528,8 +528,9 @@ fn fnv(text: &str) -> u64 {
 
 #[cfg(windows)]
 fn windows_process_snapshot() -> Vec<ProcInfo> {
-    // Do not start PowerShell or pwsh here. The hook self-test runs in the
-    // GitHub Actions pwsh step, and a child console host can close that pipe.
+    // Do not start PowerShell or take a Toolhelp snapshot here. The hook
+    // self-test checks its deadline only between scans, so a blocked scan
+    // would run past the five-minute hook limit.
     dataman_platform::list_processes()
         .into_iter()
         .map(|proc| ProcInfo {

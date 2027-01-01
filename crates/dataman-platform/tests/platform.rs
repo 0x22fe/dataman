@@ -373,6 +373,9 @@ fn list_processes_includes_this_process_and_a_live_child() {
     assert_eq!(child_row.ppid, current);
     assert_ne!(self_row.start, 0);
     assert_ne!(child_row.start, 0);
+    let again = list_processes();
+    let again_child = again.iter().find(|row| row.pid == child_pid).unwrap();
+    assert_eq!(again_child.start, child_row.start);
     let _ = child.kill();
     child.wait().unwrap();
 }

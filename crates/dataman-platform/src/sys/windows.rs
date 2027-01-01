@@ -15,8 +15,11 @@ use crate::error::PlatformError;
 use crate::identity::FileId;
 use crate::meta::{FileKind, FileMeta};
 use dataman_model::{DeviceCapability, DeviceClass};
+use windows_sys::Wdk::System::SystemInformation::{
+    NtQuerySystemInformation, SystemProcessInformation,
+};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
@@ -29,18 +32,16 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
 };
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
     DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
     STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, TerminateProcess,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    TerminateProcess,
 };
+use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 
@@ -62,7 +63,7 @@ pub fn abort_process() -> ! {
     std::process::abort();
 }
 
-/// One live process from a Toolhelp snapshot.
+/// One live process from a system process list.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProcessEntry {
     /// Process id.
@@ -73,64 +74,105 @@ pub struct ProcessEntry {
     pub start: u64,
 }
 
-/// List live processes without starting PowerShell or another console host.
+/// `STATUS_INFO_LENGTH_MISMATCH`: the buffer is too small for the process list.
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+/// List live processes without starting PowerShell or taking a Toolhelp snapshot.
 ///
 /// The hook self-test runs under the GitHub Actions `pwsh` step. Starting
-/// Windows PowerShell or `pwsh` to read the process table can close that
-/// step's console pipe.
+/// PowerShell can close that step's console pipe. A Toolhelp snapshot can also
+/// block while a compiler loads a DLL, and the self-test deadline is not
+/// checked until the snapshot returns.
 #[must_use]
 pub fn list_processes() -> Vec<ProcessEntry> {
-    // SAFETY: TH32CS_SNAPPROCESS asks for a process snapshot of the system.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Vec::new();
+    let mut size = 64 * 1024_u32;
+    for _ in 0..8 {
+        let mut buf = vec![0_u8; size as usize];
+        let mut needed = 0_u32;
+        // SAFETY: `buf` is writable for `size` bytes, and `needed` is a valid out pointer.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SystemProcessInformation,
+                buf.as_mut_ptr().cast(),
+                size,
+                &mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            size = needed.saturating_add(16 * 1024).max(size.saturating_mul(2));
+            continue;
+        }
+        if status < 0 {
+            return Vec::new();
+        }
+        return parse_process_information(&buf);
     }
-    // SAFETY: PROCESSENTRY32W is a plain C struct. dwSize must be set before use.
-    let mut entry = unsafe { std::mem::zeroed::<PROCESSENTRY32W>() };
-    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    Vec::new()
+}
+
+fn parse_process_information(buf: &[u8]) -> Vec<ProcessEntry> {
     let mut rows = Vec::new();
-    // SAFETY: `snapshot` is a live Toolhelp handle and `entry` is a valid out pointer.
-    let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) };
-    while ok != 0 {
+    let mut offset = 0_usize;
+    let entry_size = std::mem::size_of::<SYSTEM_PROCESS_INFORMATION>();
+    while offset.saturating_add(entry_size) <= buf.len() {
+        let Some(next) = read_u32(buf, offset) else {
+            break;
+        };
+        let Some(start) = read_u64(buf, offset + CREATE_TIME_OFFSET) else {
+            break;
+        };
+        let Some(pid) = read_usize(buf, offset + PID_OFFSET) else {
+            break;
+        };
+        let Some(ppid) = read_usize(buf, offset + PPID_OFFSET) else {
+            break;
+        };
         rows.push(ProcessEntry {
-            pid: entry.th32ProcessID,
-            ppid: entry.th32ParentProcessID,
-            start: process_start(entry.th32ProcessID),
+            pid: pid as u32,
+            ppid: ppid as u32,
+            start,
         });
-        // SAFETY: `snapshot` stays open until the loop ends, and `entry` is reused.
-        ok = unsafe { Process32NextW(snapshot, &mut entry) };
-    }
-    // SAFETY: `snapshot` was returned by CreateToolhelp32Snapshot and is not used again.
-    unsafe {
-        CloseHandle(snapshot);
+        if next == 0 {
+            break;
+        }
+        let following = offset.saturating_add(next as usize);
+        if following <= offset {
+            break;
+        }
+        offset = following;
     }
     rows
 }
 
-fn process_start(pid: u32) -> u64 {
-    if pid == 0 {
-        return 0;
-    }
-    // SAFETY: OpenProcess with query rights does not take ownership of the pid.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return 0;
-    }
-    // SAFETY: FILETIME is a plain C struct of two integers.
-    let mut created = unsafe { std::mem::zeroed::<FILETIME>() };
-    let mut exit = created;
-    let mut kernel = created;
-    let mut user = created;
-    // SAFETY: `handle` is a live process handle and the FILETIME pointers are valid.
-    let ok = unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) };
-    // SAFETY: `handle` was returned by OpenProcess and is not used again.
-    unsafe {
-        CloseHandle(handle);
-    }
-    if ok == 0 {
-        return 0;
-    }
-    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+/// Byte offset of `CreateTime` in `SYSTEM_PROCESS_INFORMATION`.
+const CREATE_TIME_OFFSET: usize = 0x20;
+/// Byte offset of `UniqueProcessId` on 64-bit Windows.
+const PID_OFFSET: usize = 0x50;
+/// Byte offset of `InheritedFromUniqueProcessId` on 64-bit Windows.
+const PPID_OFFSET: usize = 0x58;
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("Windows process listing expects 64-bit SYSTEM_PROCESS_INFORMATION offsets");
+
+const _: () =
+    assert!(std::mem::offset_of!(SYSTEM_PROCESS_INFORMATION, UniqueProcessId) == PID_OFFSET);
+const _: () = assert!(std::mem::offset_of!(SYSTEM_PROCESS_INFORMATION, Reserved2) == PPID_OFFSET);
+
+fn read_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    let bytes = buf.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_u64(buf: &[u8], offset: usize) -> Option<u64> {
+    let bytes = buf.get(offset..offset + 8)?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_usize(buf: &[u8], offset: usize) -> Option<usize> {
+    let bytes = buf.get(offset..offset + std::mem::size_of::<usize>())?;
+    let mut raw = [0_u8; std::mem::size_of::<usize>()];
+    raw.copy_from_slice(bytes);
+    Some(usize::from_le_bytes(raw))
 }
 
 /// True when `pid` still names a live process.
