@@ -23,6 +23,7 @@ use crate::history::{
     show_history,
 };
 use crate::home::{HomeSummary, home_summary};
+use crate::organize::{OrganizePlanReport, OrganizeRequest, create_organize_plan};
 use crate::plan::{
     PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, approve_plan, list_plans,
     show_plan,
@@ -53,6 +54,8 @@ pub enum SessionCommand {
     StartCatalog(CatalogRequest),
     /// Build an exact-dedupe plan.
     StartDedupe(DedupeRequest),
+    /// Build an organize plan.
+    StartOrganize(OrganizeRequest),
     /// Build a patch plan.
     StartPatch {
         /// File that will be replaced.
@@ -135,6 +138,8 @@ pub struct SessionSnapshot {
     pub plan: Option<PlanShowReport>,
     /// Last exact-dedupe plan.
     pub dedupe: Option<DedupePlanReport>,
+    /// Last organize plan.
+    pub organize: Option<OrganizePlanReport>,
     /// Last error text.
     pub error: Option<String>,
     /// True while a command is running.
@@ -333,6 +338,17 @@ fn session_loop(
                 match create_dedupe_plan(&store, Arc::clone(&fs), request) {
                     Ok(report) => update(&shared, |snapshot| {
                         snapshot.dedupe = Some(report);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::StartOrganize(request) => {
+                set_busy(&shared, true);
+                match create_organize_plan(&store, Arc::clone(&fs), request) {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.organize = Some(report);
                         snapshot.error = None;
                     }),
                     Err(error) => set_error(&shared, error),
@@ -549,6 +565,11 @@ fn session_loop(
                                 && dedupe.plan.id == id
                             {
                                 dedupe.plan.approved = true;
+                            }
+                            if let Some(organize) = snapshot.organize.as_mut()
+                                && organize.plan.id == id
+                            {
+                                organize.plan.approved = true;
                             }
                         });
                     }

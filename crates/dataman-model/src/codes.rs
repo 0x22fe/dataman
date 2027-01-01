@@ -560,6 +560,37 @@ code_enum! {
     }
 }
 
+impl ClashStyle {
+    /// English name used by `--clash`, JSON and `--help`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Number => "number",
+            Self::Date => "date",
+            Self::Month => "month",
+            Self::DateTime => "date_time",
+            Self::OriginalFolder => "original_folder",
+            Self::ContentCode => "content_code",
+            Self::NoRename => "no_rename",
+        }
+    }
+
+    /// Parse a `--clash` name.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "number" => Some(Self::Number),
+            "date" => Some(Self::Date),
+            "month" => Some(Self::Month),
+            "date_time" | "datetime" | "date-time" => Some(Self::DateTime),
+            "original_folder" | "original-folder" | "folder" => Some(Self::OriginalFolder),
+            "content_code" | "content-code" | "hash" => Some(Self::ContentCode),
+            "no_rename" | "no-rename" | "none" => Some(Self::NoRename),
+            _ => None,
+        }
+    }
+}
+
 code_enum! {
     /// Undo state stored in `file_change.undo_state`.
     UndoState {

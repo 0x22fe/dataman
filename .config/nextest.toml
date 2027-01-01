@@ -13,11 +13,11 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = "test(=killed_commit_resumes_to_the_uninterrupted_tree) | test(=killed_undo_resumes_to_the_uninterrupted_tree) | test(=killed_dedupe_resumes_to_the_uninterrupted_tree) | test(=killed_patch_resumes_to_the_uninterrupted_tree)"
+filter = "test(=killed_commit_resumes_to_the_uninterrupted_tree) | test(=killed_undo_resumes_to_the_uninterrupted_tree) | test(=killed_dedupe_resumes_to_the_uninterrupted_tree) | test(=killed_patch_resumes_to_the_uninterrupted_tree) | test(=killed_organize_resumes_to_the_uninterrupted_tree)"
 test-group = "cli-crash"
 
 [[profile.ci.overrides]]
-filter = "test(=killed_commit_resumes_to_the_uninterrupted_tree) | test(=killed_undo_resumes_to_the_uninterrupted_tree) | test(=killed_dedupe_resumes_to_the_uninterrupted_tree) | test(=killed_patch_resumes_to_the_uninterrupted_tree)"
+filter = "test(=killed_commit_resumes_to_the_uninterrupted_tree) | test(=killed_undo_resumes_to_the_uninterrupted_tree) | test(=killed_dedupe_resumes_to_the_uninterrupted_tree) | test(=killed_patch_resumes_to_the_uninterrupted_tree) | test(=killed_organize_resumes_to_the_uninterrupted_tree)"
 test-group = "cli-crash"
 
 # The stall tests fail if a key takes over 100 ms. Run them alone so that

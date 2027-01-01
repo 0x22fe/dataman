@@ -104,6 +104,7 @@ fn draft(kind: ChangeKind, old: Option<PathBuf>, new: Option<PathBuf>) -> PlanCh
         new_path: new,
         keeper_path: None,
         meta_json: None,
+        clash_style: None,
     }
 }
 
@@ -232,6 +233,8 @@ fn undo_by_group_restores_only_that_group() {
                     new_path: Some(a_to.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 PlanChangeDraft {
                     group: Some(1),
@@ -241,6 +244,8 @@ fn undo_by_group_restores_only_that_group() {
                     new_path: Some(b_to.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
             ],
             allow_application: false,
@@ -464,6 +469,8 @@ fn permanent_delete_restores_from_an_identical_copy() {
             new_path: None,
             keeper_path: Some(keeper.clone()),
             meta_json: None,
+
+            clash_style: None,
         }],
     );
     assert!(!extra.exists());

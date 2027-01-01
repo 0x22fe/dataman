@@ -8,16 +8,17 @@ use clap::{Parser, Subcommand, ValueEnum};
 use dataman_engine::{
     CancelToken, CatalogRequest, ClashChoice, CommitControl, CommitRequest, DedupeRemoval,
     DedupeRequest, EngineError, FindRequest, HistoryListRequest, HistoryShowRequest,
-    PatchCreateRequest, PatchRestoreRequest, PlanEditRequest, PlanListRequest, PlanShowRequest,
-    StatsBy, StatsRequest, UndoRequest, abandon_plan, approve_plan, commit_plan,
-    create_dedupe_plan, create_patch_plan, create_restore_plan, create_undo_plan, default_removal,
-    edit_plan, list_devices, list_history, list_patches, list_plans, parse_larger, parse_since,
-    pause_plan, reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history,
-    show_plan, verify_patches,
+    OrganizeRequest, PatchCreateRequest, PatchRestoreRequest, PlanEditRequest, PlanListRequest,
+    PlanShowRequest, StatsBy, StatsRequest, UndoRequest, abandon_plan, approve_plan, commit_plan,
+    create_dedupe_plan, create_organize_plan, create_patch_plan, create_restore_plan,
+    create_undo_plan, default_removal, edit_plan, list_devices, list_history, list_patches,
+    list_plans, list_schemes, load_scheme, new_scheme, parse_larger, parse_since, pause_plan,
+    reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history, show_plan,
+    validate_scheme, verify_patches,
 };
 use dataman_locale::{LanguageChoice, Locale, is_yes, resolve_language};
 use dataman_model::ApprovalChannel;
-use dataman_model::{DeviceClass, LogsConfig, OperationSource, RecurseArchives};
+use dataman_model::{ClashStyle, DeviceClass, LogsConfig, OperationSource, RecurseArchives};
 use dataman_platform::RealFs;
 use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
 
@@ -34,7 +35,7 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
                   With no command it opens the TUI. This build catalogs files, lists devices,
                   shows stats, finds files, lists history, undoes a saved operation,
-                  builds exact-dedupe and patch plans and commits saved plans. The MCP server lands later."
+                  builds exact-dedupe, patch and organize plans and commits saved plans. The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -160,6 +161,62 @@ pub enum Command {
         #[command(subcommand)]
         action: PatchCommand,
     },
+    /// Organize files into a scheme and save a plan. Disk files stay unchanged until commit.
+    Organize {
+        /// Folders to organize. Defaults to the current directory.
+        paths: Vec<PathBuf>,
+        /// Scheme name: saved, `os` or `topic`.
+        #[arg(long)]
+        scheme: String,
+        /// Destination folder. Defaults to the first selected folder.
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// Clash style: number, date, month, date_time, original_folder, content_code or no_rename.
+        #[arg(long)]
+        clash: Option<String>,
+        /// Model provider. Ignored in this revision; matching uses rules only.
+        #[arg(long)]
+        provider: Option<String>,
+        /// Use the existing catalog and skip the refresh.
+        #[arg(long)]
+        use_existing_catalog: bool,
+        /// Allow application files.
+        #[arg(long)]
+        allow_application: bool,
+        /// Allow copy, hash check and removal across volumes.
+        #[arg(long)]
+        allow_cross_volume: bool,
+    },
+    /// List, show, create or validate organize schemes.
+    Scheme {
+        /// Scheme action.
+        #[command(subcommand)]
+        action: SchemeCommand,
+    },
+}
+
+/// Scheme subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SchemeCommand {
+    /// List built-in and saved schemes.
+    List,
+    /// Show one scheme as JSON.
+    Show {
+        /// Scheme name.
+        name: String,
+    },
+    /// Save a new empty scheme.
+    New {
+        /// Scheme name.
+        name: String,
+    },
+    /// Check that a scheme can be loaded.
+    Validate {
+        /// Scheme name.
+        name: String,
+    },
+    /// Suggest a scheme. Not available until classifiers land.
+    Suggest,
 }
 
 /// Patch subcommands.
@@ -950,6 +1007,73 @@ impl Cli {
                 };
                 run_patch(self, store, &locale, action)
             }
+            Some(Command::Organize {
+                paths,
+                scheme,
+                into,
+                clash,
+                provider,
+                use_existing_catalog,
+                allow_application,
+                allow_cross_volume,
+            }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                progress(&locale, self.json, "organize-progress");
+                let clash_style = match clash.as_deref() {
+                    Some(name) => match ClashStyle::parse(name) {
+                        Some(style) => Some(style),
+                        None => {
+                            eprintln!(
+                                "{}",
+                                locale.text_args("error-bad-clash", &[("value", name.to_string())])
+                            );
+                            return Ok(CliOutcome { code: 2 });
+                        }
+                    },
+                    None => None,
+                };
+                match create_organize_plan(
+                    store,
+                    Arc::new(process_fs()),
+                    OrganizeRequest {
+                        paths: paths.clone(),
+                        scheme: scheme.clone(),
+                        into: into.clone(),
+                        clash_style,
+                        provider: provider.clone(),
+                        use_existing_catalog: *use_existing_catalog,
+                        allow_application: *allow_application,
+                        allow_cross_volume: *allow_cross_volume,
+                        watch_folders: !self.no_watch,
+                        language: locale.language().as_str().to_string(),
+                        source: OperationSource::Cli,
+                        app_version: env!("CARGO_PKG_VERSION").to_string(),
+                    },
+                ) {
+                    Ok(report) => {
+                        if self.json {
+                            print_json(&report);
+                        } else {
+                            print_organize_plan(&locale, &report);
+                        }
+                        Ok(CliOutcome { code: 0 })
+                    }
+                    Err(error) => {
+                        eprintln!("{}", locale_error(&locale, &error));
+                        Ok(CliOutcome {
+                            code: error.exit_code(),
+                        })
+                    }
+                }
+            }
+            Some(Command::Scheme { action }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                run_scheme(self, store, &locale, action)
+            }
         }
     }
 }
@@ -1088,6 +1212,108 @@ fn run_plan(
                 }
                 Err(error) => plan_error(locale, error),
             }
+        }
+    }
+}
+
+fn run_scheme(
+    cli: &Cli,
+    store: &Store,
+    locale: &Locale,
+    action: &SchemeCommand,
+) -> Result<CliOutcome, String> {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let language = locale.language().as_str();
+    match action {
+        SchemeCommand::List => match list_schemes(store, OperationSource::Cli, &version) {
+            Ok(report) => {
+                if cli.json {
+                    print_json(&report);
+                } else if report.schemes.is_empty() {
+                    println!("{}", locale.text("scheme-empty"));
+                } else {
+                    for name in &report.schemes {
+                        println!(
+                            "{}",
+                            locale.text_args("scheme-line", &[("name", name.clone())])
+                        );
+                    }
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        SchemeCommand::Show { name } => match load_scheme(store, name, language) {
+            Ok(scheme) => {
+                if cli.json {
+                    print_json(&scheme);
+                } else {
+                    println!(
+                        "{}",
+                        locale.text_args("scheme-show", &[("name", scheme.name.clone())])
+                    );
+                    for folder in &scheme.folders {
+                        println!(
+                            "{}",
+                            locale.text_args("scheme-folder", &[("name", folder.name.clone())])
+                        );
+                    }
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        SchemeCommand::New { name } => match new_scheme(store, name) {
+            Ok(scheme) => {
+                if cli.json {
+                    print_json(&scheme);
+                } else {
+                    println!(
+                        "{}",
+                        locale.text_args("scheme-created", &[("name", scheme.name.clone())])
+                    );
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        SchemeCommand::Validate { name } => match validate_scheme(store, name, language) {
+            Ok(()) => {
+                if !cli.json {
+                    println!(
+                        "{}",
+                        locale.text_args("scheme-valid", &[("name", name.clone())])
+                    );
+                } else {
+                    print_json(&serde_json::json!({ "name": name, "valid": true }));
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        SchemeCommand::Suggest => {
+            eprintln!("{}", locale.text("scheme-suggest-later"));
+            Ok(CliOutcome { code: 1 })
         }
     }
 }
@@ -1723,6 +1949,77 @@ fn print_dedupe_plan(locale: &Locale, report: &dataman_engine::DedupePlanReport)
         );
     }
     println!("{}", locale.text("dedupe-approve-hint"));
+}
+
+fn print_organize_plan(locale: &Locale, report: &dataman_engine::OrganizePlanReport) {
+    println!(
+        "{}",
+        locale.text_args(
+            "organize-plan",
+            &[
+                ("id", report.plan.id.clone()),
+                ("digest", report.plan.digest.clone()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "organize-totals",
+            &[
+                ("moves", report.moves.len().to_string()),
+                ("left", report.left.len().to_string()),
+            ]
+        )
+    );
+    for item in &report.moves {
+        println!(
+            "{}",
+            locale.text_args(
+                "organize-move",
+                &[
+                    ("from", item.from.clone()),
+                    ("to", item.to.clone()),
+                    (
+                        "renamed",
+                        if item.renamed {
+                            locale.text("yes")
+                        } else {
+                            locale.text("no")
+                        }
+                    ),
+                ]
+            )
+        );
+    }
+    for unit in &report.units {
+        println!(
+            "{}",
+            locale.text_args("organize-unit", &[("path", unit.clone())])
+        );
+    }
+    for path in &report.left {
+        println!(
+            "{}",
+            locale.text_args("organize-left", &[("path", path.clone())])
+        );
+    }
+    for warning in &report.warnings {
+        println!(
+            "{}",
+            locale.text_args("organize-warning", &[("message", warning.clone())])
+        );
+    }
+    for link in &report.broken_symlinks {
+        println!(
+            "{}",
+            locale.text_args("organize-symlink", &[("path", link.clone())])
+        );
+    }
+    if report.needs_cross_volume {
+        println!("{}", locale.text("organize-cross-volume"));
+    }
+    println!("{}", locale.text("organize-approve-hint"));
 }
 
 fn print_patch_plan(locale: &Locale, report: &dataman_engine::PatchPlanReport) {

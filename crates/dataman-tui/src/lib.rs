@@ -30,11 +30,12 @@ use dataman_model::{UiConfig, UiTheme};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 
-pub use app::{App, DedupeStep, HomeItem, Screen, WizardStep};
+pub use app::{App, DedupeStep, HomeItem, OrganizeStep, Screen, WizardStep};
 pub use backend::{
     UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDedupePlan, UiDedupeRequest, UiDedupeSet,
-    UiDevice, UiHistoryFile, UiHistoryLine, UiHistoryShow, UiHome, UiPlanLine, UiPlanShow,
-    UiProgress, UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+    UiDevice, UiHistoryFile, UiHistoryLine, UiHistoryShow, UiHome, UiOrganizeMove, UiOrganizePlan,
+    UiOrganizeRequest, UiPlanLine, UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine,
+    UiStuck, UiStuckChoice,
 };
 pub use draw::draw;
 pub use text::{clip, display_path, escape_display};

@@ -106,6 +106,8 @@ fn screens_fit_eighty_by_twenty_four_in_three_languages() {
             Screen::Resume,
             Screen::DedupeWizard,
             Screen::DedupeReview,
+            Screen::OrganizeWizard,
+            Screen::OrganizeReview,
         ] {
             let text = render(language, screen);
             let lines: Vec<&str> = text.lines().collect();

@@ -54,6 +54,8 @@ pub struct CatalogFile {
     pub mtime_ns: Option<i64>,
     /// SHA-256 of the contents, when analyzed.
     pub sha256: Option<Vec<u8>>,
+    /// Media tags JSON, such as the date taken.
+    pub media_json: Option<String>,
 }
 
 /// One catalog folder.
@@ -107,7 +109,7 @@ impl CatalogReader {
                         entry.allocated, entry.file_id, entry.link_count, entry.class, entry.origin,
                         entry.sensitivity, entry.analysis_state, entry.content_id,
                         mime.name, content.sample_permille, content.entropy_milli,
-                        entry.flags, entry.mtime_ns, content.sha256
+                        entry.flags, entry.mtime_ns, content.sha256, content.media_json
                  FROM entry
                  LEFT JOIN mime ON mime.id = entry.mime_id
                  LEFT JOIN content ON content.id = entry.content_id
@@ -137,6 +139,7 @@ impl CatalogReader {
                     row.get::<_, i64>(16)?,
                     row.get::<_, Option<i64>>(17)?,
                     row.get::<_, Option<Vec<u8>>>(18)?,
+                    row.get::<_, Option<String>>(19)?,
                 ))
             })
             .map_err(|error| db_error(&self.path, error))?;
@@ -162,6 +165,7 @@ impl CatalogReader {
                 flags,
                 mtime_ns,
                 sha256,
+                media_json,
             ) = row.map_err(|error| db_error(&self.path, error))?;
             let (path, device_key) = self.path_of_entry(directory_id, &name)?;
             let (device_label, device_class) = self.device_for_directory(directory_id)?;
@@ -188,6 +192,7 @@ impl CatalogReader {
                 flags,
                 mtime_ns,
                 sha256,
+                media_json,
             });
         }
         Ok(files)
