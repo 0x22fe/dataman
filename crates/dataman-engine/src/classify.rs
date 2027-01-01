@@ -11,6 +11,8 @@ pub fn origin_for(path: &Path) -> Origin {
     let lower = text.to_ascii_lowercase();
     if is_system_path(&lower) {
         Origin::System
+    } else if is_temp_path(&lower) {
+        Origin::Unknown
     } else if is_application_path(&lower) {
         Origin::Application
     } else if is_user_path(&lower) {
@@ -108,6 +110,14 @@ fn is_system_path(lower: &str) -> bool {
         || lower.contains("\\windows\\")
 }
 
+fn is_temp_path(lower: &str) -> bool {
+    lower.starts_with("/tmp/")
+        || lower.starts_with("/var/tmp/")
+        || lower.contains("/var/folders/")
+        || lower.contains("/appdata/local/temp/")
+        || lower.contains("\\appdata\\local\\temp\\")
+}
+
 fn is_application_path(lower: &str) -> bool {
     lower.contains(".app/")
         || lower.contains("/applications/")
@@ -127,4 +137,26 @@ fn is_user_path(lower: &str) -> bool {
         || lower.contains("\\documents")
         || lower.contains("\\desktop")
         || lower.contains("\\downloads")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::origin_for;
+    use dataman_model::Origin;
+    use std::path::Path;
+
+    #[test]
+    fn windows_temp_is_not_application_content() {
+        assert_eq!(
+            origin_for(Path::new(
+                r"C:\Users\me\AppData\Local\Temp\dataman-plan\a.txt"
+            )),
+            Origin::Unknown
+        );
+        assert_eq!(
+            origin_for(Path::new(r"C:\Users\me\AppData\Roaming\app\config.json")),
+            Origin::Application
+        );
+    }
 }

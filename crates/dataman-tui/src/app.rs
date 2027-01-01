@@ -19,12 +19,14 @@ pub enum HomeItem {
     Stats,
     /// History list.
     History,
+    /// Saved plans.
+    Plan,
 }
 
 impl HomeItem {
     /// All home entries, in order.
     #[must_use]
-    pub const fn all() -> [Self; 6] {
+    pub const fn all() -> [Self; 7] {
         [
             Self::Catalog,
             Self::Deduplicate,
@@ -32,6 +34,7 @@ impl HomeItem {
             Self::Consolidate,
             Self::Stats,
             Self::History,
+            Self::Plan,
         ]
     }
 
@@ -120,6 +123,8 @@ pub enum Screen {
     Stats,
     /// History list.
     History,
+    /// Saved plans.
+    Plan,
     /// Help overlay.
     Help,
 }
@@ -170,6 +175,8 @@ pub struct App {
     pub device_index: usize,
     /// History cursor.
     pub history_index: usize,
+    /// Plan cursor.
+    pub plan_index: usize,
     /// Latest host snapshot.
     pub snapshot: UiSnapshot,
     /// Status line, such as busy.
@@ -194,6 +201,7 @@ impl App {
             wizard: WizardAnswers::default(),
             device_index: 0,
             history_index: 0,
+            plan_index: 0,
             snapshot: UiSnapshot::default(),
             status: String::new(),
             quit: false,
@@ -206,11 +214,11 @@ impl App {
     pub fn poll(&mut self, backend: &dyn UiBackend) {
         self.snapshot = backend.snapshot();
         if self.screen == Screen::Home
-            && self
-                .snapshot
-                .home
-                .as_ref()
-                .is_some_and(|home| home.unfinished_catalog || home.unfinished_wizard)
+            && self.snapshot.home.as_ref().is_some_and(|home| {
+                home.unfinished_catalog
+                    || home.unfinished_wizard
+                    || !home.unfinished_plans.is_empty()
+            })
             && self.status != "resume-seen"
         {
             self.screen = Screen::Resume;
@@ -252,7 +260,7 @@ impl App {
             }
             Screen::Wizard => self.on_wizard(key, backend),
             Screen::Progress => self.on_progress(key, backend),
-            Screen::Stats | Screen::History => {
+            Screen::Stats | Screen::History | Screen::Plan => {
                 if key == "esc" {
                     self.screen = Screen::Home;
                     self.send(backend, UiCommand::LoadHome);
@@ -261,6 +269,23 @@ impl App {
                         self.history_index = self.history_index.saturating_add(1);
                     } else if key == "up" {
                         self.history_index = self.history_index.saturating_sub(1);
+                    }
+                } else if self.screen == Screen::Plan {
+                    if key == "down" {
+                        self.plan_index = self.plan_index.saturating_add(1);
+                        self.show_selected_plan(backend);
+                    } else if key == "up" {
+                        self.plan_index = self.plan_index.saturating_sub(1);
+                        self.show_selected_plan(backend);
+                    } else if (key == "a" || key == "enter")
+                        && let Some(plan) = self.snapshot.plans.get(self.plan_index)
+                    {
+                        self.send(
+                            backend,
+                            UiCommand::ApprovePlan {
+                                id: plan.id.clone(),
+                            },
+                        );
                     }
                 }
             }
@@ -277,10 +302,18 @@ impl App {
                 .is_some_and(|home| home.unfinished_catalog)
             {
                 self.start_catalog(backend, true);
-            } else {
+            } else if self
+                .snapshot
+                .home
+                .as_ref()
+                .is_some_and(|home| home.unfinished_wizard)
+            {
                 self.restore_wizard();
                 self.screen = Screen::Wizard;
                 self.send(backend, UiCommand::LoadDevices);
+            } else {
+                self.screen = Screen::Plan;
+                self.send(backend, UiCommand::LoadPlans);
             }
         } else if key == "n" || key == "esc" {
             self.status = "resume-seen".to_string();
@@ -311,6 +344,10 @@ impl App {
                 HomeItem::History => {
                     self.screen = Screen::History;
                     self.send(backend, UiCommand::LoadHistory);
+                }
+                HomeItem::Plan => {
+                    self.screen = Screen::Plan;
+                    self.send(backend, UiCommand::LoadPlans);
                 }
                 HomeItem::Deduplicate | HomeItem::Organize | HomeItem::Consolidate => {
                     self.screen = Screen::Unavailable;
@@ -496,6 +533,17 @@ impl App {
         }
         if let Some(value) = json_bool_field(json, "include_application") {
             self.wizard.include_application = value;
+        }
+    }
+
+    fn show_selected_plan(&mut self, backend: &dyn UiBackend) {
+        if let Some(plan) = self.snapshot.plans.get(self.plan_index) {
+            self.send(
+                backend,
+                UiCommand::ShowPlan {
+                    id: plan.id.clone(),
+                },
+            );
         }
     }
 

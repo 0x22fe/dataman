@@ -16,6 +16,7 @@ dataman-store = { path = "../dataman-store", version = "0.1.0" }
 dataman-worker = { path = "../dataman-worker", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

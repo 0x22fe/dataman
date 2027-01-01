@@ -53,6 +53,8 @@ pub enum FsOp {
     ListDevices,
     /// Device for one path.
     DeviceForPath,
+    /// Copy without overwrite.
+    Copy,
 }
 
 /// Injected behaviour.
@@ -299,6 +301,11 @@ impl<F: FileSystem> FileSystem for FaultFs<F> {
     fn device_for_path(&self, path: &Path) -> Result<DeviceInfo, PlatformError> {
         self.apply(FsOp::DeviceForPath, path)?;
         self.inner.device_for_path(path)
+    }
+
+    fn copy_noreplace(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        self.apply(FsOp::Copy, from)?;
+        self.inner.copy_noreplace(from, to)
     }
 }
 

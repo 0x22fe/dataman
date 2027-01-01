@@ -1,16 +1,19 @@
 //! Command-line interface for the `dataman` binary.
 
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dataman_engine::{
-    CancelToken, CatalogRequest, EngineError, FindRequest, HistoryListRequest, HistoryShowRequest,
-    StatsBy, StatsRequest, list_devices, list_history, parse_larger, parse_since, reject_prune,
-    reject_undo, run_catalog, run_find, run_stats, show_history,
+    CancelToken, CatalogRequest, CommitControl, CommitRequest, EngineError, FindRequest,
+    HistoryListRequest, HistoryShowRequest, PlanEditRequest, PlanListRequest, PlanShowRequest,
+    StatsBy, StatsRequest, abandon_plan, approve_plan, commit_plan, edit_plan, list_devices,
+    list_history, list_plans, parse_larger, parse_since, pause_plan, reject_prune, reject_undo,
+    resume_plan, run_catalog, run_find, run_stats, show_history, show_plan,
 };
-use dataman_locale::{LanguageChoice, Locale, resolve_language};
+use dataman_locale::{LanguageChoice, Locale, is_yes, resolve_language};
+use dataman_model::ApprovalChannel;
 use dataman_model::{DeviceClass, LogsConfig, OperationSource, RecurseArchives};
 use dataman_platform::RealFs;
 use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
@@ -27,7 +30,8 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
                   With no command it opens the TUI. This build catalogs files, lists devices,
-                  shows stats, finds files and lists history. The MCP server lands later."
+                  shows stats, finds files, lists history and commits saved plans.
+                  The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -36,6 +40,9 @@ pub struct Cli {
     /// Write JSON to stdout. JSON stays in English.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Turn off folder watching for this run.
+    #[arg(long, global = true)]
+    pub no_watch: bool,
     /// Command to run. With no command this build opens the TUI.
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -112,6 +119,12 @@ pub enum Command {
         #[command(subcommand)]
         action: Option<HistoryCommand>,
     },
+    /// List, show, edit, approve, commit, pause, resume or abandon a plan.
+    Plan {
+        /// Plan action.
+        #[command(subcommand)]
+        action: PlanCommand,
+    },
 }
 
 /// History subcommands in this revision.
@@ -144,6 +157,60 @@ pub enum HistoryCommand {
         /// Remove details older than this many days.
         #[arg(long)]
         older_than: Option<u32>,
+    },
+}
+
+/// Plan subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PlanCommand {
+    /// List saved plans.
+    List,
+    /// Show one plan and its digest.
+    Show {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+    },
+    /// Reject or reopen changes. Any edit cancels approval.
+    Edit {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+        /// Sequences to reject.
+        #[arg(long = "reject")]
+        reject: Vec<i64>,
+        /// Sequences to mark waiting again.
+        #[arg(long = "reopen")]
+        reopen: Vec<i64>,
+    },
+    /// Approve the exact current plan.
+    Approve {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+    },
+    /// Commit an approved plan. Asks for confirmation unless `--approve-digest` is set.
+    Commit {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+        /// Digest of the exact plan the caller saw.
+        #[arg(long)]
+        approve_digest: Option<String>,
+    },
+    /// Pause a plan. A running commit stops after the current batch.
+    Pause {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+    },
+    /// Resume a paused or interrupted plan.
+    Resume {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
+        /// Digest of the exact plan the caller saw.
+        #[arg(long)]
+        approve_digest: Option<String>,
+    },
+    /// Abandon a plan. Files already changed stay as they are.
+    Abandon {
+        /// Plan id. Empty means the latest unfinished plan.
+        id: Option<String>,
     },
 }
 
@@ -692,8 +759,325 @@ impl Cli {
                     }
                 }
             }
+            Some(Command::Plan { action }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                run_plan(self, store, &locale, action)
+            }
         }
     }
+}
+
+fn run_plan(
+    cli: &Cli,
+    store: &Store,
+    locale: &Locale,
+    action: &PlanCommand,
+) -> Result<CliOutcome, String> {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    match action {
+        PlanCommand::List => {
+            progress(locale, cli.json, "plan-progress");
+            match list_plans(
+                store,
+                PlanListRequest {
+                    source: OperationSource::Cli,
+                    app_version: version,
+                },
+            ) {
+                Ok(report) => {
+                    if cli.json {
+                        print_json(&report);
+                    } else if report.plans.is_empty() {
+                        println!("{}", locale.text("plan-empty"));
+                    } else {
+                        for line in &report.plans {
+                            println!(
+                                "{}",
+                                locale.text_args(
+                                    "plan-line",
+                                    &[
+                                        ("id", line.id.clone()),
+                                        ("kind", line.kind.clone()),
+                                        ("state", line.state.clone()),
+                                        ("changes", line.changes.to_string()),
+                                    ]
+                                )
+                            );
+                        }
+                    }
+                    Ok(CliOutcome { code: 0 })
+                }
+                Err(error) => plan_error(locale, error),
+            }
+        }
+        PlanCommand::Show { id } => {
+            progress(locale, cli.json, "plan-progress");
+            match show_plan(
+                store,
+                PlanShowRequest {
+                    id: id.clone(),
+                    source: OperationSource::Cli,
+                    app_version: version,
+                    record: true,
+                },
+            ) {
+                Ok(report) => {
+                    print_plan(locale, cli.json, &report);
+                    Ok(CliOutcome { code: 0 })
+                }
+                Err(error) => plan_error(locale, error),
+            }
+        }
+        PlanCommand::Edit { id, reject, reopen } => match edit_plan(
+            store,
+            PlanEditRequest {
+                id: id.clone(),
+                reject: reject.clone(),
+                reopen: reopen.clone(),
+                source: OperationSource::Cli,
+                app_version: version,
+            },
+        ) {
+            Ok(report) => {
+                print_plan(locale, cli.json, &report);
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => plan_error(locale, error),
+        },
+        PlanCommand::Approve { id } => match approve_plan(
+            store,
+            id.as_deref(),
+            ApprovalChannel::Cli,
+            OperationSource::Cli,
+            &version,
+        ) {
+            Ok(report) => {
+                if cli.json {
+                    print_json(&report);
+                } else {
+                    println!(
+                        "{}",
+                        locale.text_args(
+                            "plan-approve-done",
+                            &[("id", report.id.clone()), ("digest", report.digest.clone())]
+                        )
+                    );
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => plan_error(locale, error),
+        },
+        PlanCommand::Commit { id, approve_digest } => commit_from_cli(
+            cli,
+            store,
+            locale,
+            id.clone(),
+            approve_digest.clone(),
+            false,
+        ),
+        PlanCommand::Resume { id, approve_digest } => {
+            commit_from_cli(cli, store, locale, id.clone(), approve_digest.clone(), true)
+        }
+        PlanCommand::Pause { id } => {
+            match pause_plan(store, id.as_deref(), OperationSource::Cli, &version) {
+                Ok(report) => {
+                    if !cli.json {
+                        println!("{}", locale.text("plan-paused"));
+                    }
+                    print_plan(locale, cli.json, &report);
+                    Ok(CliOutcome { code: 0 })
+                }
+                Err(error) => plan_error(locale, error),
+            }
+        }
+        PlanCommand::Abandon { id } => {
+            match abandon_plan(store, id.as_deref(), OperationSource::Cli, &version) {
+                Ok(report) => {
+                    if !cli.json {
+                        println!("{}", locale.text("plan-abandoned"));
+                    }
+                    print_plan(locale, cli.json, &report);
+                    Ok(CliOutcome { code: 0 })
+                }
+                Err(error) => plan_error(locale, error),
+            }
+        }
+    }
+}
+
+fn commit_from_cli(
+    cli: &Cli,
+    store: &Store,
+    locale: &Locale,
+    id: Option<String>,
+    approve_digest: Option<String>,
+    resume: bool,
+) -> Result<CliOutcome, String> {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let shown = match show_plan(
+        store,
+        PlanShowRequest {
+            id: id.clone(),
+            source: OperationSource::Cli,
+            app_version: version.clone(),
+            record: true,
+        },
+    ) {
+        Ok(report) => report,
+        Err(error) => return plan_error(locale, error),
+    };
+    let digest = if let Some(digest) = approve_digest {
+        digest
+    } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
+        print_plan(locale, false, &shown);
+        eprint!("{}", locale.text("plan-commit-confirm"));
+        let _ = io::stderr().flush();
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).is_err() || !is_yes(line.trim()) {
+            eprintln!("{}", locale.text("error-needs-approval"));
+            return Ok(CliOutcome { code: 5 });
+        }
+        if !shown.approved {
+            match approve_plan(
+                store,
+                Some(&shown.id),
+                ApprovalChannel::Cli,
+                OperationSource::Cli,
+                &version,
+            ) {
+                Ok(report) => report.digest,
+                Err(error) => return plan_error(locale, error),
+            }
+        } else {
+            shown.digest.clone()
+        }
+    } else {
+        eprintln!("{}", locale.text("error-needs-approval"));
+        return Ok(CliOutcome { code: 5 });
+    };
+    if digest == shown.digest
+        && !shown.approved
+        && let Err(error) = approve_plan(
+            store,
+            Some(&shown.id),
+            ApprovalChannel::Cli,
+            OperationSource::Cli,
+            &version,
+        )
+    {
+        return plan_error(locale, error);
+    }
+    let request = CommitRequest {
+        id: Some(shown.id.clone()),
+        approve_digest: Some(digest),
+        no_watch: cli.no_watch,
+        resume,
+        source: OperationSource::Cli,
+        app_version: version,
+    };
+    let control = CommitControl::new();
+    let fs = Arc::new(process_fs());
+    let result = if resume {
+        resume_plan(store, fs, request, &control)
+    } else {
+        commit_plan(store, fs, request, &control)
+    };
+    match result {
+        Ok(report) => {
+            if cli.json {
+                print_json(&report);
+            } else {
+                println!(
+                    "{}",
+                    locale.text_args(
+                        "plan-commit-done",
+                        &[
+                            ("id", report.id.clone()),
+                            ("changed", report.files_changed.to_string()),
+                            ("skipped", report.files_skipped.to_string()),
+                            ("state", report.state.clone()),
+                        ]
+                    )
+                );
+            }
+            let code = if report.needs_attention > 0 {
+                4
+            } else if report.files_skipped > 0 {
+                3
+            } else {
+                0
+            };
+            Ok(CliOutcome { code })
+        }
+        Err(error) => plan_error(locale, error),
+    }
+}
+
+fn print_plan(locale: &Locale, json: bool, report: &dataman_engine::PlanShowReport) {
+    if json {
+        print_json(report);
+        return;
+    }
+    println!(
+        "{}",
+        locale.text_args(
+            "plan-show-header",
+            &[
+                ("id", report.id.clone()),
+                ("kind", report.kind.clone()),
+                ("state", report.state.clone()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args("plan-show-digest", &[("digest", report.digest.clone())])
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "plan-show-approved",
+            &[(
+                "approved",
+                if report.approved {
+                    locale.text("yes")
+                } else {
+                    locale.text("no")
+                }
+            )]
+        )
+    );
+    for change in &report.changes {
+        println!(
+            "{}",
+            locale.text_args(
+                "plan-change-line",
+                &[
+                    ("sequence", change.sequence.to_string()),
+                    ("kind", change.kind.clone()),
+                    ("approval", change.approval.clone()),
+                    ("state", change.state.clone()),
+                    (
+                        "path",
+                        change
+                            .new_path
+                            .clone()
+                            .or_else(|| change.old_path.clone())
+                            .unwrap_or_default()
+                    ),
+                ]
+            )
+        );
+    }
+}
+
+fn plan_error(locale: &Locale, error: EngineError) -> Result<CliOutcome, String> {
+    eprintln!("{}", locale_error(locale, &error));
+    Ok(CliOutcome {
+        code: error.exit_code(),
+    })
 }
 
 fn locale_error(locale: &Locale, error: &EngineError) -> String {
@@ -717,6 +1101,24 @@ fn locale_error(locale: &Locale, error: &EngineError) -> String {
         EngineError::BadCommand { name } => {
             locale.text_args("error-bad-command", &[("name", name.clone())])
         }
+        EngineError::CommitBusy => locale.text("error-commit-busy"),
+        EngineError::PlanMissing { id } => {
+            locale.text_args("error-plan-missing", &[("id", id.clone())])
+        }
+        EngineError::PlanState { id, state } => locale.text_args(
+            "error-plan-state",
+            &[("id", id.clone()), ("state", state.clone())],
+        ),
+        EngineError::NeedsApproval { .. } => locale.text("error-needs-approval"),
+        EngineError::DigestMismatch => locale.text("error-digest-mismatch"),
+        EngineError::NeedsAttention { id } => {
+            locale.text_args("error-needs-attention", &[("id", id.clone())])
+        }
+        EngineError::ChangesBlocked => locale.text("error-changes-blocked"),
+        EngineError::Safety { message } => {
+            locale.text_args("error-safety", &[("message", message.clone())])
+        }
+        EngineError::Paused => locale.text("error-paused"),
         other => locale.text_args("error-generic", &[("message", other.to_string())]),
     }
 }
@@ -921,6 +1323,17 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
                 ]
             )
         );
+    }
+}
+
+/// File system for commit and resume.
+///
+/// `DATAMAN_TEST_TRASH` sends trash into that folder so crash tests do not share
+/// the Windows Recycle Bin. Normal runs use the operating-system trash.
+fn process_fs() -> RealFs {
+    match std::env::var_os("DATAMAN_TEST_TRASH") {
+        Some(root) if !root.is_empty() => RealFs::with_trash_root(PathBuf::from(root)),
+        _ => RealFs::new(),
     }
 }
 

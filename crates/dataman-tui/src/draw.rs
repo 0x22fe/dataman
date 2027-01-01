@@ -43,6 +43,7 @@ fn title_for(app: &App) -> String {
         Screen::Progress => app.locale.text("tui-progress-title"),
         Screen::Stats => app.locale.text("tui-stats-title"),
         Screen::History => app.locale.text("tui-history-title"),
+        Screen::Plan => app.locale.text("tui-plan-title"),
         Screen::Help => app.locale.text("tui-help-title"),
     }
 }
@@ -52,6 +53,7 @@ fn hint_line(app: &App) -> String {
         Screen::Progress => app.locale.text("tui-hints-progress"),
         Screen::Wizard => app.locale.text("tui-hints-wizard"),
         Screen::Help => app.locale.text("tui-hints-help"),
+        Screen::Plan => app.locale.text("tui-hints-plan"),
         _ => app.locale.text("tui-hints-home"),
     }
 }
@@ -80,6 +82,7 @@ fn body_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
         Screen::Progress => progress_lines(app, theme, width, &mut lines),
         Screen::Stats => stats_lines(app, theme, width, &mut lines),
         Screen::History => history_lines(app, theme, width, &mut lines),
+        Screen::Plan => plan_lines(app, theme, width, &mut lines),
     }
     if !app.status.is_empty() && app.status != "resume-seen" {
         lines.push(Line::from(Span::styled(
@@ -142,12 +145,9 @@ fn home_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'stat
         None => app.locale.text("tui-catalog-never"),
     };
     lines.push(plain(age, theme, width));
-    if app
-        .snapshot
-        .home
-        .as_ref()
-        .is_some_and(|home| home.unfinished_catalog || home.unfinished_wizard)
-    {
+    if app.snapshot.home.as_ref().is_some_and(|home| {
+        home.unfinished_catalog || home.unfinished_wizard || !home.unfinished_plans.is_empty()
+    }) {
         lines.push(plain(app.locale.text("tui-unfinished"), theme, width));
     }
 }
@@ -430,6 +430,57 @@ fn stats_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'sta
     ));
 }
 
+fn plan_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    if app.snapshot.plans.is_empty() {
+        lines.push(plain(app.locale.text("tui-plan-empty"), theme, width));
+        return;
+    }
+    for (index, line) in app.snapshot.plans.iter().take(8).enumerate() {
+        let marker = if index == app.plan_index { ">" } else { " " };
+        let style = if index == app.plan_index {
+            theme.selected
+        } else {
+            theme.text
+        };
+        lines.push(Line::from(Span::styled(
+            clip(
+                &format!(
+                    "{marker} {}  {}  {}",
+                    escape_display(&line.id),
+                    escape_display(&line.kind),
+                    escape_display(&line.state)
+                ),
+                width,
+            ),
+            style,
+        )));
+    }
+    if let Some(plan) = &app.snapshot.plan {
+        lines.push(plain(
+            app.locale.text_args(
+                "tui-plan-digest",
+                &[
+                    ("digest", plan.digest.clone()),
+                    (
+                        "approved",
+                        if plan.approved {
+                            app.locale.text("yes")
+                        } else {
+                            app.locale.text("no")
+                        },
+                    ),
+                ],
+            ),
+            theme,
+            width,
+        ));
+        for change in plan.changes.iter().take(6) {
+            lines.push(plain(change.clone(), theme, width));
+        }
+        lines.push(plain(app.locale.text("tui-plan-approve"), theme, width));
+    }
+}
+
 fn history_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
     if app.snapshot.history.is_empty() {
         lines.push(plain(app.locale.text("history-empty"), theme, width));
@@ -465,6 +516,7 @@ fn home_label(app: &App, item: HomeItem) -> String {
         HomeItem::Consolidate => app.locale.text("tui-consolidate"),
         HomeItem::Stats => app.locale.text("tui-stats"),
         HomeItem::History => app.locale.text("tui-history"),
+        HomeItem::Plan => app.locale.text("tui-plan"),
     }
 }
 

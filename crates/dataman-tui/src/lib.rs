@@ -32,8 +32,8 @@ use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 
 pub use app::{App, HomeItem, Screen, WizardStep};
 pub use backend::{
-    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiProgress,
-    UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiPlanLine,
+    UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
 };
 pub use draw::draw;
 pub use text::{clip, display_path, escape_display};

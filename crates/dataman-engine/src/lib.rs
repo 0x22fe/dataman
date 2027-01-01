@@ -10,6 +10,7 @@
 
 mod catalog;
 mod classify;
+mod commit;
 mod control;
 mod devices;
 mod error;
@@ -18,11 +19,13 @@ mod glob;
 mod history;
 mod home;
 mod lock;
+mod plan;
 mod session;
 mod size;
 mod stats;
 
 pub use catalog::{CatalogReport, CatalogRequest, run_catalog, run_catalog_with_control};
+pub use commit::{CommitControl, CommitReport, CommitRequest, CrashWhen, commit_plan, resume_plan};
 pub use control::{CatalogControl, CatalogProgress, CatalogStage, StuckPromptView};
 pub use devices::{DeviceReport, list_devices};
 pub use error::EngineError;
@@ -32,6 +35,11 @@ pub use history::{
     HistoryShowRequest, list_history, parse_since, reject_prune, reject_undo, show_history,
 };
 pub use home::{HomeSummary, home_summary};
+pub use plan::{
+    COMMIT_BATCH, CreatePlanRequest, PlanApproveReport, PlanChangeDraft, PlanEditRequest,
+    PlanGroupDraft, PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, abandon_plan,
+    approve_plan, create_plan, edit_plan, list_plans, pause_plan, show_plan,
+};
 pub use session::{
     COMMAND_QUEUE_LIMIT, EngineSession, SessionCommand, SessionSendError, SessionSnapshot,
 };

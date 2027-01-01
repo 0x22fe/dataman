@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use dataman_platform::{
     DataFolderExclusion, Fault, FaultFs, FaultKind, FileKind, FileReader, FileSystem, FsOp, RealFs,
-    RecordedPath, compare_recorded_change, observe_path, path_is_network, wait_until,
+    RecordedPath, compare_recorded_change, observe_path, path_is_network, pid_is_alive, wait_until,
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -335,4 +335,21 @@ fn listing_does_not_follow_symlinks() {
             .iter()
             .any(|entry| entry.meta.kind == FileKind::Symlink)
     );
+}
+
+#[test]
+fn pid_is_alive_tracks_this_process_and_a_finished_child() {
+    assert!(pid_is_alive(std::process::id()));
+    assert!(!pid_is_alive(0));
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .unwrap()
+    } else {
+        std::process::Command::new("true").spawn().unwrap()
+    };
+    let pid = child.id();
+    child.wait().unwrap();
+    assert!(!pid_is_alive(pid));
 }
