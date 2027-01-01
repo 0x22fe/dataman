@@ -37,7 +37,15 @@ dataman-platform = { path = "crates/dataman-platform", version = "0.1.0" }
 dataman-store = { path = "crates/dataman-store", version = "0.1.0" }
 flate2 = "1.2.0"
 infer = "0.22.0"
-tlsh2 = { version = "1.1.0", features = ["fast"] }
+tlsh2 = { version = "1.1.0", features = ["fast", "diff"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+heifer = { version = "1.12.1", default-features = false, features = ["heic"] }
+heif-oxide = "0.4.0"
+rusty-chromaprint = "0.3.0"
+hound = "3.5.1"
+claxon = "0.4.3"
+pdf = "0.10.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 libc = "0.2.192"
 fluent-syntax = "0.12.0"
 i18n-embed = { version = "0.16.0", features = ["fluent-system", "desktop-requester"] }

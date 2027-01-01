@@ -1,4 +1,4 @@
-//! Exact dedupe: find byte-identical files and save a plan.
+//! Exact and near-duplicate search that saves a plan.
 //!
 //! Disk files stay unchanged until the plan is approved and committed.
 //! Hard links to one file are not duplicates. Symlinks are never followed.
@@ -57,7 +57,7 @@ impl DedupeRemoval {
 pub struct DedupeRequest {
     /// Folders to search. Empty means the current directory.
     pub paths: Vec<PathBuf>,
-    /// Near-duplicates. Rejected in this revision.
+    /// Also find near-duplicates.
     pub near: bool,
     /// MIME types or prefixes such as `image`. Empty means every type.
     pub types: Vec<String>,
@@ -103,6 +103,8 @@ pub struct DedupeSet {
     pub names: Vec<DedupeName>,
     /// True when the set is listed and left unchanged.
     pub keep_all: bool,
+    /// Preview and diff lines for a near-duplicate pair.
+    pub preview: Vec<String>,
 }
 
 /// Result of creating an exact-dedupe plan.
@@ -120,22 +122,18 @@ pub struct DedupePlanReport {
     pub bytes_freed: i64,
 }
 
-/// Create a saved exact-dedupe plan. Disk files stay unchanged.
+/// Create a saved dedupe plan. Disk files stay unchanged.
 ///
 /// # Errors
 ///
-/// Returns [`EngineError`] when near-duplicates are requested, delete-all
-/// lacks confirmation, the catalog cannot be refreshed, or the journal
-/// cannot record the plan.
+/// Returns [`EngineError`] when delete-all lacks confirmation, the catalog
+/// cannot be refreshed, or the journal cannot record the plan.
 pub fn create_dedupe_plan(
     store: &Store,
     fs: Arc<dyn FileSystem>,
     request: DedupeRequest,
 ) -> Result<DedupePlanReport, EngineError> {
     crate::plan::require_changes(store)?;
-    if request.near {
-        return Err(EngineError::NearUnavailable);
-    }
     if request.delete_all && !request.confirm_delete_all {
         return Err(EngineError::DeleteAllNeedsConfirm);
     }
@@ -258,7 +256,20 @@ pub fn create_dedupe_plan(
             copies: set.identities.len(),
             names,
             keep_all,
+            preview: Vec::new(),
         });
+    }
+
+    if request.near {
+        let near =
+            crate::near::near_sets(store, Arc::clone(&fs), &candidates, &roots, &request.types)?;
+        for set in near {
+            groups.push(PlanGroupDraft {
+                title: set.title.clone(),
+                reason: set.reason.clone(),
+            });
+            report_sets.push(set);
+        }
     }
 
     let plan = create_plan(
@@ -274,7 +285,7 @@ pub fn create_dedupe_plan(
             app_version: request.app_version.clone(),
             extra_config: Some(serde_json::json!({
                 "exact": true,
-                "near": false,
+                "near": request.near,
                 "remove": request.removal.as_str(),
                 "delete_all": request.delete_all,
                 "use_existing_catalog": request.use_existing_catalog,

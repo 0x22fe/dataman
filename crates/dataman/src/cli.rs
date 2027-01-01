@@ -92,7 +92,7 @@ pub enum Command {
     Deduplicate {
         /// Folders to search. Defaults to the current directory.
         paths: Vec<PathBuf>,
-        /// Near-duplicates. Not available yet.
+        /// Also find near-duplicates.
         #[arg(long)]
         near: bool,
         /// MIME types or prefixes, comma-separated, such as image,text.
@@ -1532,6 +1532,12 @@ fn print_dedupe_plan(locale: &Locale, report: &dataman_engine::DedupePlanReport)
                     "dedupe-name",
                     &[("action", action), ("path", name.path.clone())]
                 )
+            );
+        }
+        for line in &set.preview {
+            println!(
+                "{}",
+                locale.text_args("dedupe-preview", &[("line", line.clone())])
             );
         }
     }

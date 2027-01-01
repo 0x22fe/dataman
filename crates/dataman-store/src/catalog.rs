@@ -13,6 +13,10 @@ use crate::catalog_index::{
     apply_entry_analysis, insert_content, insert_scan_root, mark_directory_listed,
     mark_unseen_in_directory, update_scan, upsert_directory, upsert_entry, upsert_mime,
 };
+use crate::catalog_similarity::{
+    SimilarPairInsert, SimilarityInsert, TypeHashUpdate, clear_similar_pairs, update_type_hash,
+    upsert_similar_pair, upsert_similarity,
+};
 use crate::error::StoreError;
 use crate::sqlite::{
     CATALOG_SCHEMA_VERSION, DatabaseKind, database_file_exists, db_error, ensure_fresh_schema,
@@ -133,6 +137,14 @@ pub enum CatalogWrite {
         /// Scan that listed the folder.
         scan_id: i64,
     },
+    /// Store type-hash status and media fields.
+    UpdateTypeHash(TypeHashUpdate),
+    /// Store or replace a type-specific hash.
+    UpsertSimilarity(SimilarityInsert),
+    /// Store or replace a confirmed near-duplicate pair.
+    UpsertSimilarPair(SimilarPairInsert),
+    /// Drop stored near-duplicate pairs before a new search.
+    ClearSimilarPairs,
 }
 
 impl CatalogWrite {
@@ -574,6 +586,10 @@ fn apply_catalog_write(
             directory_id,
             scan_id,
         } => mark_unseen_in_directory(connection, path, *directory_id, *scan_id),
+        CatalogWrite::UpdateTypeHash(row) => update_type_hash(connection, path, row),
+        CatalogWrite::UpsertSimilarity(row) => upsert_similarity(connection, path, row),
+        CatalogWrite::UpsertSimilarPair(row) => upsert_similar_pair(connection, path, row),
+        CatalogWrite::ClearSimilarPairs => clear_similar_pairs(connection, path),
     }
 }
 

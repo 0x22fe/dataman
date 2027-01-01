@@ -124,7 +124,7 @@ fn map_request(request: UiCatalogRequest) -> CatalogRequest {
 fn map_dedupe(request: UiDedupeRequest) -> DedupeRequest {
     DedupeRequest {
         paths: request.roots.into_iter().map(PathBuf::from).collect(),
-        near: false,
+        near: request.near,
         types: request.types,
         removal: if request.removal == "delete" {
             DedupeRemoval::Delete
@@ -296,6 +296,7 @@ fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
                     copies: set.copies,
                     size: set.size,
                     keep_all: set.keep_all,
+                    preview: set.preview.clone(),
                     names: set.names.iter().map(|name| name.path.clone()).collect(),
                     kept: set.names.iter().map(|name| name.keep).collect(),
                 })

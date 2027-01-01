@@ -298,15 +298,73 @@ fn undo_restores_a_trashed_duplicate() {
 }
 
 #[test]
-fn near_flag_is_rejected() {
+fn near_text_sets_keep_every_copy_and_are_not_transitive() {
     let data = temp_dir("near-data");
     let tree = temp_dir("near-tree");
-    fs::write(tree.join("a.txt"), b"a").unwrap();
+    fs::write(
+        tree.join("note.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("note-edit.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda nu",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("other.txt"),
+        b"invoice total amount due payment received thank you for your business order",
+    )
+    .unwrap();
     let store = open_store(&data);
     let mut req = request(&tree);
     req.near = true;
-    let error = create_dedupe_plan(&store, Arc::new(RealFs::new()), req).unwrap_err();
-    assert!(matches!(error, EngineError::NearUnavailable));
+    let report = create_dedupe_plan(&store, Arc::new(RealFs::new()), req).unwrap();
+    let near: Vec<_> = report
+        .sets
+        .iter()
+        .filter(|set| set.reason == "dedupe-keep-near")
+        .collect();
+    assert_eq!(near.len(), 1, "{:?}", report.sets);
+    assert!(near[0].keep_all);
+    assert_eq!(near[0].copies, 2);
+    assert!(!near[0].preview.is_empty());
+    assert_eq!(report.removals, 0);
+}
+
+#[test]
+fn near_chain_does_not_join_ends_that_do_not_match() {
+    let data = temp_dir("chain-data");
+    let tree = temp_dir("chain-tree");
+    fs::write(
+        tree.join("a.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("b.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda XX YY ZZ",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("c.txt"),
+        b"QQ WW EE RR TT YY UU II OO PP AA SS DD FF GG HH JJ KK LL ZZ XX YY",
+    )
+    .unwrap();
+    let store = open_store(&data);
+    let mut req = request(&tree);
+    req.near = true;
+    let report = create_dedupe_plan(&store, Arc::new(RealFs::new()), req).unwrap();
+    for set in report
+        .sets
+        .iter()
+        .filter(|set| set.reason == "dedupe-keep-near")
+    {
+        let paths: Vec<_> = set.names.iter().map(|name| name.path.as_str()).collect();
+        let has_a = paths.iter().any(|path| path.ends_with("a.txt"));
+        let has_c = paths.iter().any(|path| path.ends_with("c.txt"));
+        assert!(!(has_a && has_c), "A and C joined through B: {paths:?}");
+    }
 }
 
 #[test]

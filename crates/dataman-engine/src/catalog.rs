@@ -5,15 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dataman_analyze::CancelToken;
+use dataman_analyze::{CancelToken, MemoryBudget, hash_typed};
 use dataman_model::{
     AnalysisState, DeviceClass, EntryKind, FileClass, IssueCode, OperationCommand, OperationSource,
     OperationStatus, Origin, Presence, RecurseArchives, ScanState, Sensitivity, StoredPath,
+    TypeHashStatus,
 };
 use dataman_platform::{DataFolderExclusion, DeviceInfo, FileKind, FileMeta, FileSystem};
 use dataman_store::{
     CatalogWrite, ContentInsert, DeviceRow, DirectoryRow, EntryAnalysis, EntryRow, IssueRow,
-    OperationProgress, ScanInsert, ScanRootRow, ScanUpdate, Store,
+    OperationProgress, ScanInsert, ScanRootRow, ScanUpdate, SimilarityInsert, Store,
+    TypeHashUpdate,
 };
 use dataman_worker::{WorkerConfig, WorkerPool};
 use serde::Serialize;
@@ -1014,7 +1016,42 @@ fn drain_jobs(
                 class,
             }))?;
         }
+        store_type_hash(catalog, content_id, &analysis)?;
         counters.bytes_hashed += i64::try_from(analysis.size).unwrap_or(0);
+    }
+    Ok(())
+}
+
+fn store_type_hash(
+    catalog: &dataman_store::CatalogDb,
+    content_id: i64,
+    analysis: &dataman_analyze::Analysis,
+) -> Result<(), EngineError> {
+    if analysis.type_hash_status != TypeHashStatus::Pending {
+        return Ok(());
+    }
+    let Some(bytes) = analysis.bytes.as_deref() else {
+        return Ok(());
+    };
+    let typed = hash_typed(
+        bytes,
+        analysis.mime.as_deref(),
+        analysis.kind,
+        &MemoryBudget::default(),
+    );
+    catalog.write(CatalogWrite::UpdateTypeHash(TypeHashUpdate {
+        content_id,
+        status: typed.status,
+        media_json: typed.media_json.clone(),
+    }))?;
+    if typed.status == TypeHashStatus::Done && !typed.hash.is_empty() {
+        catalog.write(CatalogWrite::UpsertSimilarity(SimilarityInsert {
+            content_id,
+            algorithm: typed.algorithm,
+            algo_version: typed.algo_version,
+            quality: typed.quality,
+            hash: typed.hash,
+        }))?;
     }
     Ok(())
 }

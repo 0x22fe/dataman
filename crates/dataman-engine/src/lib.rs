@@ -1,4 +1,4 @@
-//! Engine for catalog, devices, stats, find, history, plans, undo and exact dedupe.
+//! Engine for catalog, devices, stats, find, history, plans, undo, exact dedupe and near-duplicates.
 //!
 //! Front ends call this crate. They do not open databases or touch user files.
 //! Cataloging lists names and metadata first, then reads each file once.
@@ -20,6 +20,7 @@ mod glob;
 mod history;
 mod home;
 mod lock;
+mod near;
 mod plan;
 mod session;
 mod size;
@@ -45,8 +46,9 @@ pub use history::{
 pub use home::{HomeSummary, home_summary};
 pub use plan::{
     COMMIT_BATCH, CreatePlanRequest, PlanApproveReport, PlanChangeDraft, PlanEditRequest,
-    PlanGroupDraft, PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, abandon_plan,
-    approve_plan, create_plan, edit_plan, list_plans, pause_plan, show_plan,
+    PlanGroupDraft, PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest,
+    RelocateCopiedPlanRequest, abandon_plan, approve_plan, create_plan, edit_plan, list_plans,
+    pause_plan, relocate_copied_plan, show_plan,
 };
 pub use session::{
     COMMAND_QUEUE_LIMIT, EngineSession, SessionCommand, SessionSendError, SessionSnapshot,

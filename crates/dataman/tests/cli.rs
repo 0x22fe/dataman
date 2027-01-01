@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dataman_platform::FileSystem;
 
@@ -20,19 +21,150 @@ fn dataman() -> Command {
     Command::new(env!("CARGO_BIN_EXE_dataman"))
 }
 
-fn isolated_data_home() -> PathBuf {
+/// Isolated CLI home that is deleted when the test finishes with it.
+struct IsolatedHome {
+    path: PathBuf,
+    delete_on_drop: bool,
+}
+
+impl IsolatedHome {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Deref for IsolatedHome {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for IsolatedHome {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for IsolatedHome {
+    fn drop(&mut self) {
+        if self.delete_on_drop {
+            remove_tree(&self.path);
+        }
+    }
+}
+
+/// Homes kept until a crash test finishes.
+///
+/// Crash-test workers delete nothing while sibling workers are still starting
+/// `dataman`. The folders still go away before the process exits, so a later
+/// hook run does not inherit a crowded temp folder.
+struct HomePool {
+    paths: Mutex<Vec<PathBuf>>,
+}
+
+impl HomePool {
+    fn new() -> Self {
+        Self {
+            paths: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn adopt(&self, mut home: IsolatedHome) {
+        home.delete_on_drop = false;
+        self.paths.lock().unwrap().push(home.path.clone());
+    }
+}
+
+impl Drop for HomePool {
+    fn drop(&mut self) {
+        if let Ok(paths) = self.paths.lock() {
+            for path in paths.iter() {
+                remove_tree(path);
+            }
+        }
+    }
+}
+
+fn isolated_data_home() -> IsolatedHome {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let seq = HOME_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("dataman-cli-{}-{nanos}-{seq}", std::process::id()));
+    let root = std::env::temp_dir();
+    assert!(
+        root.is_absolute(),
+        "CLI test homes need an absolute temp folder, got {}",
+        root.display()
+    );
+    let dir = root.join(format!("dataman-cli-{}-{nanos}-{seq}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    assert_home_is_accepted(&dir);
+    IsolatedHome {
+        path: dir,
+        delete_on_drop: true,
+    }
 }
 
-fn with_data_home(command: &mut Command, home: &PathBuf) {
+/// Fail unless `path` is on a filesystem the app accepts for a data folder.
+///
+/// The app treats a device-query timeout as a network drive. A timeout is
+/// retried here so a busy machine does not look like a rejected home. A path
+/// that stays classified as network still fails the test.
+fn assert_home_is_accepted(path: &Path) {
+    for _ in 0..5 {
+        match dataman_platform::path_is_network(path) {
+            Ok(false) => return,
+            Ok(true) | Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    panic!(
+        "CLI test home {} is not on a filesystem the app accepts",
+        path.display()
+    );
+}
+
+fn network_drive_refusal(output: &Output) -> bool {
+    if output.status.success() {
+        return false;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr.contains("The data folder cannot live on a network drive.")
+        || stderr.contains("Le dossier de données ne peut pas se trouver sur un lecteur réseau.")
+        || stderr.contains("La carpeta de datos no puede estar en una unidad de red.")
+}
+
+/// Run `dataman` and retry a startup refusal that the same home does not repeat.
+///
+/// A device-query timeout is reported as a network drive. Crash tests still
+/// require a real kill after `dataman` starts. A home the app keeps refusing
+/// still fails.
+fn run_dataman(command: &mut Command) -> std::io::Result<Output> {
+    let mut output = command.output()?;
+    for _ in 0..3 {
+        if !network_drive_refusal(&output) {
+            return Ok(output);
+        }
+        thread::sleep(Duration::from_millis(50));
+        output = command.output()?;
+    }
+    Ok(output)
+}
+
+fn remove_tree(path: &Path) {
+    for _ in 0..20 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    let _ = fs::remove_dir_all(path);
+}
+
+fn with_data_home(command: &mut Command, home: &Path) {
     command.env("XDG_DATA_HOME", home);
     command.env("HOME", home);
     command.env("LOCALAPPDATA", home);
@@ -42,9 +174,22 @@ fn with_data_home(command: &mut Command, home: &PathBuf) {
 ///
 /// Linux and macOS trash already follow `HOME`. Windows Recycle Bin does not,
 /// so crash tests set `DATAMAN_TEST_TRASH` to a folder under this home.
-fn with_crash_home(command: &mut Command, home: &PathBuf) {
+fn with_crash_home(command: &mut Command, home: &Path) {
     with_data_home(command, home);
     command.env("DATAMAN_TEST_TRASH", home.join("trash"));
+}
+
+#[test]
+fn isolated_home_is_removed_when_dropped() {
+    let path = {
+        let home = isolated_data_home();
+        let path = home.path().to_path_buf();
+        assert!(path.is_dir());
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(!dataman_platform::path_is_network(&path).unwrap());
+        path
+    };
+    assert!(!path.exists());
 }
 
 /// Data folder the child process will open for this isolated home.
@@ -521,6 +666,8 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let steps = count_crash_steps();
     assert!(steps > 0, "crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_kind_plan());
+    let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
     // Each step waits on two `dataman` processes, so extra workers still help
@@ -541,7 +688,9 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) = kill_resume_and_compare(step, expected.as_ref()) {
+                    if let Err(message) =
+                        kill_resume_and_compare(step, expected.as_ref(), template.as_ref(), &pool)
+                    {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -555,18 +704,19 @@ fn killed_commit_resumes_to_the_uninterrupted_tree() {
     let (home, id, digest, tree) = prepare_kind_plan();
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH", (steps + 1).to_string())
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("plan commit past last crash step");
+    let output = run_dataman(
+        commit
+            .env("DATAMAN_TEST_CRASH", (steps + 1).to_string())
+            .args([
+                "plan",
+                "commit",
+                &id,
+                "--approve-digest",
+                &digest,
+                "--no-watch",
+            ]),
+    )
+    .expect("plan commit past last crash step");
     assert!(
         output.status.success(),
         "crash index {} should finish: stderr {}",
@@ -581,18 +731,15 @@ fn count_crash_steps() -> usize {
     let report = home.join("crash-steps.txt");
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH_REPORT", &report)
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("count crash steps");
+    let output = run_dataman(commit.env("DATAMAN_TEST_CRASH_REPORT", &report).args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("count crash steps");
     assert!(
         output.status.success(),
         "count run failed: stderr {}",
@@ -608,57 +755,58 @@ fn count_crash_steps() -> usize {
 fn kill_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
+    pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_kind_plan();
-    let mut commit = dataman();
-    with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH", step.to_string())
-        .args([
+    let (home, id, digest, tree) = clone_kind_plan(template);
+    let result = (|| {
+        let mut commit = dataman();
+        with_crash_home(&mut commit, &home);
+        let output = run_dataman(commit.env("DATAMAN_TEST_CRASH", step.to_string()).args([
             "plan",
             "commit",
             &id,
             "--approve-digest",
             &digest,
             "--no-watch",
-        ])
-        .output()
+        ]))
         .map_err(|error| format!("step {step} spawn failed: {error}"))?;
-    if output.status.success() {
-        return Err(format!("step {step} finished without killing dataman"));
-    }
-    if !process_was_killed(&output.status) {
-        return Err(format!(
-            "step {step} failed without a kill: status {:?} stderr {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    resume_killed_plan(&home, &id, &digest, expected)?;
-    let got = snapshot_tree(&tree);
-    if got != *expected {
-        return Err(format!(
-            "resume after kill at crash step {step} differed from an uninterrupted run"
-        ));
-    }
-    Ok(())
+        if output.status.success() {
+            return Err(format!("step {step} finished without killing dataman"));
+        }
+        if !process_was_killed(&output.status) {
+            return Err(format!(
+                "step {step} failed without a kill: status {:?} stderr {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        resume_killed_plan(&home, &id, &digest, expected)?;
+        let got = snapshot_tree(&tree);
+        if got != *expected {
+            return Err(format!(
+                "resume after kill at crash step {step} differed from an uninterrupted run"
+            ));
+        }
+        Ok(())
+    })();
+    pool.adopt(home);
+    result
 }
 
 fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
     let (home, id, digest, tree) = prepare_kind_plan();
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("uninterrupted plan commit");
+    let output = run_dataman(commit.args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("uninterrupted plan commit");
     assert!(
         output.status.success(),
         "stderr: {} stdout: {}",
@@ -668,13 +816,113 @@ fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
     snapshot_tree(&tree)
 }
 
-fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_kind_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
         dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
     let tree = home.join("files");
-    fs::create_dir_all(&tree).unwrap();
+    let paths = write_kind_tree(&tree);
+
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                draft(
+                    dataman_model::ChangeKind::CreateFolder,
+                    None,
+                    Some(paths.created),
+                ),
+                draft(
+                    dataman_model::ChangeKind::Rename,
+                    Some(paths.rename_from),
+                    Some(paths.rename_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::AddHardLink,
+                    Some(paths.link_from),
+                    Some(paths.link_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::CopyToVolume,
+                    Some(paths.copy_from),
+                    Some(paths.copy_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::MoveToTrash,
+                    Some(paths.trash_me),
+                    None,
+                ),
+                dataman_engine::PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: dataman_model::ChangeKind::DeletePermanently,
+                    old_path: Some(paths.extra),
+                    new_path: None,
+                    keeper_path: Some(paths.keeper),
+                    meta_json: None,
+                },
+                draft(
+                    dataman_model::ChangeKind::WritePatch,
+                    Some(paths.patch_from),
+                    Some(paths.patch_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveOldName,
+                    Some(paths.old_name),
+                    Some(paths.new_name),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveEmptyFolder,
+                    Some(paths.empty),
+                    None,
+                ),
+            ],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, shown.id, approved.digest, tree)
+}
+
+/// Paths written for one commit crash-test tree.
+struct KindTree {
+    created: PathBuf,
+    rename_from: PathBuf,
+    rename_to: PathBuf,
+    link_from: PathBuf,
+    link_to: PathBuf,
+    copy_from: PathBuf,
+    copy_to: PathBuf,
+    trash_me: PathBuf,
+    keeper: PathBuf,
+    extra: PathBuf,
+    patch_from: PathBuf,
+    patch_to: PathBuf,
+    old_name: PathBuf,
+    new_name: PathBuf,
+    empty: PathBuf,
+}
+
+fn write_kind_tree(tree: &Path) -> KindTree {
+    fs::create_dir_all(tree).unwrap();
 
     let rename_from = tree.join("rename-old.txt");
     let rename_to = tree.join("rename-new.txt");
@@ -710,74 +958,72 @@ fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
     fs::write(&old_name, b"same-file").unwrap();
     fs::hard_link(&old_name, &new_name).unwrap();
 
-    let shown = dataman_engine::create_plan(
+    KindTree {
+        created,
+        rename_from,
+        rename_to,
+        link_from,
+        link_to,
+        copy_from,
+        copy_to,
+        trash_me,
+        keeper,
+        extra,
+        patch_from,
+        patch_to,
+        old_name,
+        new_name,
+        empty,
+    }
+}
+
+/// Recreate a prepared crash-test home and point the copied plan at the new paths.
+fn clone_kind_plan(
+    template: &(IsolatedHome, String, String, PathBuf),
+) -> (IsolatedHome, String, String, PathBuf) {
+    let (from_home, id, _digest, _tree) = template;
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    write_kind_tree(&tree);
+    let data = expected_data_dir(&home);
+    let data_dir = dataman_store::DataDir::open_at(&data).unwrap();
+    let from_data = expected_data_dir(from_home);
+    copy_sqlite_file(&from_data.join("journal.db"), &data_dir.journal_path());
+    let catalog = from_data.join("catalog.db");
+    if catalog.is_file() {
+        copy_sqlite_file(&catalog, &data_dir.catalog_path());
+    }
+    let store = dataman_store::Store::open_journal(data_dir).unwrap();
+    let approved = dataman_engine::relocate_copied_plan(
         &store,
         &dataman_platform::RealFs::new(),
-        dataman_engine::CreatePlanRequest {
-            kind: dataman_model::PlanKind::Organize,
-            groups: Vec::new(),
-            changes: vec![
-                draft(dataman_model::ChangeKind::CreateFolder, None, Some(created)),
-                draft(
-                    dataman_model::ChangeKind::Rename,
-                    Some(rename_from),
-                    Some(rename_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::AddHardLink,
-                    Some(link_from),
-                    Some(link_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::CopyToVolume,
-                    Some(copy_from),
-                    Some(copy_to),
-                ),
-                draft(dataman_model::ChangeKind::MoveToTrash, Some(trash_me), None),
-                dataman_engine::PlanChangeDraft {
-                    group: None,
-                    depends_on_sequence: None,
-                    kind: dataman_model::ChangeKind::DeletePermanently,
-                    old_path: Some(extra),
-                    new_path: None,
-                    keeper_path: Some(keeper),
-                    meta_json: None,
-                },
-                draft(
-                    dataman_model::ChangeKind::WritePatch,
-                    Some(patch_from),
-                    Some(patch_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::RemoveOldName,
-                    Some(old_name),
-                    Some(new_name),
-                ),
-                draft(
-                    dataman_model::ChangeKind::RemoveEmptyFolder,
-                    Some(empty),
-                    None,
-                ),
-            ],
-            allow_application: false,
-            watch_folders: false,
+        dataman_engine::RelocateCopiedPlanRequest {
+            plan_id: id.clone(),
+            from_home: from_home.path().to_path_buf(),
+            to_home: home.path().to_path_buf(),
             source: dataman_model::OperationSource::Cli,
             app_version: "0.1.0".to_string(),
-            extra_config: None,
-            command: None,
         },
     )
     .unwrap();
-    let approved = dataman_engine::approve_plan(
-        &store,
-        Some(&shown.id),
-        dataman_model::ApprovalChannel::Cli,
-        dataman_model::OperationSource::Cli,
-        "0.1.0",
-    )
-    .unwrap();
     drop(store);
-    (home, shown.id, approved.digest, tree)
+    (home, id.clone(), approved.digest, tree)
+}
+
+fn copy_sqlite_file(from: &Path, to: &Path) {
+    fs::copy(from, to).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let src = sqlite_sidecar(from, suffix);
+        if src.is_file() {
+            fs::copy(&src, sqlite_sidecar(to, suffix)).unwrap();
+        }
+    }
+}
+
+fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push(suffix);
+    PathBuf::from(sidecar)
 }
 
 fn draft(
@@ -797,24 +1043,22 @@ fn draft(
 }
 
 fn resume_killed_plan(
-    home: &PathBuf,
+    home: &Path,
     id: &str,
     digest: &str,
     expected: &BTreeMap<String, Vec<u8>>,
 ) -> Result<(), String> {
     let mut resume = dataman();
     with_crash_home(&mut resume, home);
-    let output = resume
-        .args([
-            "plan",
-            "resume",
-            id,
-            "--approve-digest",
-            digest,
-            "--no-watch",
-        ])
-        .output()
-        .map_err(|error| format!("plan resume spawn failed: {error}"))?;
+    let output = run_dataman(resume.args([
+        "plan",
+        "resume",
+        id,
+        "--approve-digest",
+        digest,
+        "--no-watch",
+    ]))
+    .map_err(|error| format!("plan resume spawn failed: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
@@ -962,6 +1206,7 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
     let steps = count_undo_crash_steps();
     assert!(steps > 0, "undo crash hooks never ran");
     let expected = Arc::new(expected);
+    let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
     let workers = thread::available_parallelism()
@@ -980,7 +1225,9 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) = kill_undo_resume_and_compare(step, expected.as_ref()) {
+                    if let Err(message) =
+                        kill_undo_resume_and_compare(step, expected.as_ref(), &pool)
+                    {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -993,7 +1240,7 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
     }
 }
 
-fn prepare_committed_rename() -> (PathBuf, i64, PathBuf, PathBuf, PathBuf) {
+fn prepare_committed_rename() -> (IsolatedHome, i64, PathBuf, PathBuf, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
@@ -1056,7 +1303,7 @@ fn prepare_committed_rename() -> (PathBuf, i64, PathBuf, PathBuf, PathBuf) {
 
 fn commit_operation_id(home: &Path) -> i64 {
     let mut history = dataman();
-    with_data_home(&mut history, &home.to_path_buf());
+    with_data_home(&mut history, home);
     let output = history
         .args(["--json", "history", "--all", "--command", "commit"])
         .output()
@@ -1071,7 +1318,7 @@ fn commit_operation_id(home: &Path) -> i64 {
         .expect("commit operation")
 }
 
-fn prepare_undo_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_undo_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
@@ -1161,17 +1408,15 @@ fn uninterrupted_undo_tree() -> BTreeMap<String, Vec<u8>> {
     let (home, id, digest, tree) = prepare_undo_plan();
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("uninterrupted undo commit");
+    let output = run_dataman(commit.args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("uninterrupted undo commit");
     assert!(
         output.status.success(),
         "stderr: {} stdout: {}",
@@ -1186,18 +1431,15 @@ fn count_undo_crash_steps() -> usize {
     let report = home.join("undo-crash-steps.txt");
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH_REPORT", &report)
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("count undo crash steps");
+    let output = run_dataman(commit.env("DATAMAN_TEST_CRASH_REPORT", &report).args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("count undo crash steps");
     assert!(
         output.status.success(),
         "count run failed: stderr {}",
@@ -1213,40 +1455,42 @@ fn count_undo_crash_steps() -> usize {
 fn kill_undo_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    pool: &HomePool,
 ) -> Result<(), String> {
     let (home, id, digest, tree) = prepare_undo_plan();
-    let mut commit = dataman();
-    with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH", step.to_string())
-        .args([
+    let result = (|| {
+        let mut commit = dataman();
+        with_crash_home(&mut commit, &home);
+        let output = run_dataman(commit.env("DATAMAN_TEST_CRASH", step.to_string()).args([
             "plan",
             "commit",
             &id,
             "--approve-digest",
             &digest,
             "--no-watch",
-        ])
-        .output()
+        ]))
         .map_err(|error| format!("undo step {step} spawn failed: {error}"))?;
-    if output.status.success() {
-        return Err(format!("undo step {step} finished without killing dataman"));
-    }
-    if !process_was_killed(&output.status) {
-        return Err(format!(
-            "undo step {step} failed without a kill: status {:?} stderr {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    resume_killed_plan(&home, &id, &digest, expected)?;
-    let got = snapshot_tree(&tree);
-    if got != *expected {
-        return Err(format!(
-            "undo resume after kill at crash step {step} differed from an uninterrupted run"
-        ));
-    }
-    Ok(())
+        if output.status.success() {
+            return Err(format!("undo step {step} finished without killing dataman"));
+        }
+        if !process_was_killed(&output.status) {
+            return Err(format!(
+                "undo step {step} failed without a kill: status {:?} stderr {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        resume_killed_plan(&home, &id, &digest, expected)?;
+        let got = snapshot_tree(&tree);
+        if got != *expected {
+            return Err(format!(
+                "undo resume after kill at crash step {step} differed from an uninterrupted run"
+            ));
+        }
+        Ok(())
+    })();
+    pool.adopt(home);
+    result
 }
 
 #[test]
@@ -1385,19 +1629,35 @@ fn french_deduplicate_output_is_translated() {
 }
 
 #[test]
-fn near_deduplicate_is_rejected() {
+fn near_deduplicate_finds_edited_text() {
     let home = isolated_data_home();
+    let tree = home.join("near-tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(
+        tree.join("note.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("note-edit.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda nu",
+    )
+    .unwrap();
     let mut dedupe = dataman();
     with_data_home(&mut dedupe, &home);
     let output = dedupe
-        .args(["deduplicate", "--near"])
+        .args(["deduplicate", "--near", tree.to_str().unwrap()])
         .output()
         .expect("near");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("Near-duplicate") || stderr.contains("near"),
-        "{stderr}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Near-duplicates") || stdout.contains("note"),
+        "{stdout}"
     );
 }
 
@@ -1407,6 +1667,7 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
     let steps = count_dedupe_crash_steps();
     assert!(steps > 0, "dedupe crash hooks never ran");
     let expected = Arc::new(expected);
+    let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
     let workers = thread::available_parallelism()
@@ -1425,7 +1686,9 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) = kill_dedupe_resume_and_compare(step, expected.as_ref()) {
+                    if let Err(message) =
+                        kill_dedupe_resume_and_compare(step, expected.as_ref(), &pool)
+                    {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -1444,7 +1707,7 @@ fn set_mtime(path: &Path, secs: u64) {
         .unwrap();
 }
 
-fn prepare_dedupe_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_dedupe_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
@@ -1510,17 +1773,15 @@ fn uninterrupted_dedupe_tree() -> BTreeMap<String, Vec<u8>> {
     let (home, id, digest, tree) = prepare_dedupe_plan();
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("uninterrupted dedupe commit");
+    let output = run_dataman(commit.args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("uninterrupted dedupe commit");
     assert!(
         output.status.success(),
         "stderr: {} stdout: {}",
@@ -1535,18 +1796,15 @@ fn count_dedupe_crash_steps() -> usize {
     let report = home.join("dedupe-crash-steps.txt");
     let mut commit = dataman();
     with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH_REPORT", &report)
-        .args([
-            "plan",
-            "commit",
-            &id,
-            "--approve-digest",
-            &digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("count dedupe crash steps");
+    let output = run_dataman(commit.env("DATAMAN_TEST_CRASH_REPORT", &report).args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("count dedupe crash steps");
     assert!(
         output.status.success(),
         "count run failed: stderr {}",
@@ -1562,44 +1820,46 @@ fn count_dedupe_crash_steps() -> usize {
 fn kill_dedupe_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    pool: &HomePool,
 ) -> Result<(), String> {
     let (home, id, digest, tree) = prepare_dedupe_plan();
-    let mut commit = dataman();
-    with_crash_home(&mut commit, &home);
-    let output = commit
-        .env("DATAMAN_TEST_CRASH", step.to_string())
-        .args([
+    let result = (|| {
+        let mut commit = dataman();
+        with_crash_home(&mut commit, &home);
+        let output = run_dataman(commit.env("DATAMAN_TEST_CRASH", step.to_string()).args([
             "plan",
             "commit",
             &id,
             "--approve-digest",
             &digest,
             "--no-watch",
-        ])
-        .output()
+        ]))
         .map_err(|error| format!("dedupe step {step} spawn failed: {error}"))?;
-    if output.status.success() {
-        return Err(format!(
-            "dedupe step {step} finished without killing dataman"
-        ));
-    }
-    if !process_was_killed(&output.status) {
-        return Err(format!(
-            "dedupe step {step} failed without a kill: status {:?} stderr {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    resume_killed_plan(&home, &id, &digest, expected)?;
-    let got = snapshot_tree(&tree);
-    if got != *expected {
-        return Err(format!(
-            "dedupe resume after kill at crash step {step} differed from an uninterrupted run"
-        ));
-    }
-    let left = tree.join("keep.txt").exists() || tree.join("extra.txt").exists();
-    if !left {
-        return Err(format!("dedupe crash step {step} removed the last copy"));
-    }
-    Ok(())
+        if output.status.success() {
+            return Err(format!(
+                "dedupe step {step} finished without killing dataman"
+            ));
+        }
+        if !process_was_killed(&output.status) {
+            return Err(format!(
+                "dedupe step {step} failed without a kill: status {:?} stderr {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        resume_killed_plan(&home, &id, &digest, expected)?;
+        let got = snapshot_tree(&tree);
+        if got != *expected {
+            return Err(format!(
+                "dedupe resume after kill at crash step {step} differed from an uninterrupted run"
+            ));
+        }
+        let left = tree.join("keep.txt").exists() || tree.join("extra.txt").exists();
+        if !left {
+            return Err(format!("dedupe crash step {step} removed the last copy"));
+        }
+        Ok(())
+    })();
+    pool.adopt(home);
+    result
 }

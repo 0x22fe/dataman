@@ -14,6 +14,7 @@
 mod catalog;
 mod catalog_index;
 mod catalog_query;
+mod catalog_similarity;
 mod data_dir;
 mod error;
 mod journal;
@@ -35,6 +36,9 @@ pub use catalog_index::{
     ScanRootRow, ScanRow, ScanUpdate, SnapshotFile, StoredEntry,
 };
 pub use catalog_query::{CatalogFile, CatalogFolder, CatalogIssue, SimilarPairRow};
+pub use catalog_similarity::{
+    PendingTypeHash, SimilarPairInsert, SimilarityInsert, SimilarityRow, TypeHashUpdate,
+};
 pub use data_dir::{DataDir, DataDirError};
 pub use error::StoreError;
 pub use journal::{
@@ -43,9 +47,9 @@ pub use journal::{
     OperationProgress, OperationRow, OperationStart, PlanInsert, WizardRow,
 };
 pub use journal_plan::{
-    ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeStart, PlanFileChange,
-    PlanGroupInsert, PlanGroupRow, PlanRow, parse_plan_id, plan_id_from_bytes, plan_id_hex,
-    plan_kind_name, plan_state_name,
+    ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeRetarget,
+    FileChangeStart, PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow, parse_plan_id,
+    plan_id_from_bytes, plan_id_hex, plan_kind_name, plan_state_name,
 };
 pub use json_file::{Loaded, load_json, save_json};
 pub use keys::{file_key, path_key, sha256_key};

@@ -74,7 +74,13 @@ dataman plan approve ID
 dataman plan commit ID
 ```
 
-`deduplicate` finds byte-identical files and saves a plan. Hard links to one file are not duplicates. Symlinks are never followed. Online-only cloud files stay metadata only. Empty files are listed separately. Disk files stay unchanged until you approve and commit the plan. `--near` is not available yet. `--remove trash|delete` chooses how extra copies leave. `--use-existing-catalog` skips the refresh.
+`deduplicate` finds byte-identical files and saves a plan. Hard links to one file are not duplicates. Symlinks are never followed. Online-only cloud files stay metadata only. Empty files are listed separately. Disk files stay unchanged until you approve and commit the plan. `--near` also finds near-duplicates of images, audio, text and documents, and shows a preview. Near-duplicate copies are kept until patches land. `--remove trash|delete` chooses how extra copies leave. `--use-existing-catalog` skips the refresh.
+
+Build without HEIC:
+
+```text
+cargo build --release --no-default-features
+```
 
 The TUI home screen also opens Deduplicate, Stats, History and Plans. Later pull requests add `organize` and `consolidate`. Those commands will only create a plan. You review it, approve it, then commit it.
 
@@ -107,7 +113,7 @@ Catalog data stays in the OS application-data folder: `~/Library/Application Sup
 
 ## HEIC
 
-HEIC photos use HEVC, which is covered by patents in some countries. The decoder's open-source licence does not grant patent rights. A later build option will leave HEIC support out.
+HEIC photos use HEVC, which is covered by patents in some countries. The decoder's open-source licence does not grant patent rights. A build option leaves HEIC support out: `cargo build --no-default-features`.
 
 ## Licence
 

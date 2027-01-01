@@ -3,7 +3,28 @@
 /// MIME type from magic bytes, if recognised.
 #[must_use]
 pub fn sniff_mime(header_and_prefix: &[u8]) -> Option<String> {
-    infer::get(header_and_prefix).map(|kind| kind.mime_type().to_string())
+    if crate::heic::looks_like_heic(header_and_prefix) {
+        return Some("image/heic".to_string());
+    }
+    if let Some(kind) = infer::get(header_and_prefix) {
+        return Some(kind.mime_type().to_string());
+    }
+    if looks_like_text(header_and_prefix) {
+        return Some("text/plain".to_string());
+    }
+    None
+}
+
+fn looks_like_text(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let sample = &bytes[..bytes.len().min(512)];
+    let printable = sample
+        .iter()
+        .filter(|byte| matches!(**byte, 9 | 10 | 13 | 32..=126) || **byte >= 128)
+        .count();
+    printable * 10 >= sample.len() * 8
 }
 
 /// True when a raw similarity hash would say little.

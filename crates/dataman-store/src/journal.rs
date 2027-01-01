@@ -11,8 +11,8 @@ use dataman_model::{
 };
 
 use crate::journal_plan::{
-    self, ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeStart,
-    PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow,
+    self, ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeRetarget,
+    FileChangeStart, PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -312,6 +312,10 @@ enum JournalMsg {
     InsertFileChangeDraft {
         change: FileChangeDraft,
         reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    RetargetFileChanges {
+        changes: Vec<FileChangeRetarget>,
+        reply: mpsc::Sender<Result<(), StoreError>>,
     },
     MarkChangeStarted {
         start: FileChangeStart,
@@ -689,6 +693,22 @@ impl JournalDb {
     pub fn insert_file_change_draft(&self, change: FileChangeDraft) -> Result<i64, StoreError> {
         self.require_changes()?;
         self.plan_call(|reply| JournalMsg::InsertFileChangeDraft { change, reply })
+    }
+
+    /// Point copied plan rows at new paths and refresh their disk snapshots.
+    ///
+    /// Crash tests copy a prepared home, then call this so the journal matches
+    /// the new tree. The updates share one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn retarget_file_changes(
+        &self,
+        changes: Vec<FileChangeRetarget>,
+    ) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::RetargetFileChanges { changes, reply })
     }
 
     /// Save old state and mark a change started. The journal is flushed first.
@@ -1547,6 +1567,13 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
                     &connection,
                     &path,
                     &change,
+                ));
+            }
+            JournalMsg::RetargetFileChanges { changes, reply } => {
+                let _ = reply.send(journal_plan::retarget_file_changes(
+                    &connection,
+                    &path,
+                    &changes,
                 ));
             }
             JournalMsg::MarkChangeStarted { start, reply } => {
