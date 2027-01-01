@@ -144,17 +144,65 @@ fn hash_shingle(shingle: &str, seed: u64) -> u64 {
 }
 
 fn extract_pdf(bytes: &[u8]) -> Result<String, TextHashError> {
-    let document = lopdf::Document::load_mem(bytes)
+    let file = pdf::file::FileOptions::cached()
+        .parse_options(pdf::object::ParseOptions::tolerant())
+        .load(bytes.to_vec())
         .map_err(|error| TextHashError::Extract(error.to_string()))?;
+    let resolver = file.resolver();
     let mut text = String::new();
-    let pages: Vec<u32> = document.get_pages().keys().copied().collect();
-    if let Ok(page_text) = document.extract_text(&pages) {
-        text.push_str(&page_text);
+    for page in file.pages() {
+        let Ok(page) = page else {
+            continue;
+        };
+        let Some(contents) = page.contents.as_ref() else {
+            continue;
+        };
+        let Ok(ops) = contents.operations(&resolver) else {
+            continue;
+        };
+        append_pdf_ops(&ops, &mut text);
     }
     if text.trim().is_empty() {
         return Err(TextHashError::TooSmall);
     }
     Ok(text)
+}
+
+fn append_pdf_ops(ops: &[pdf::content::Op], text: &mut String) {
+    for op in ops {
+        match op {
+            pdf::content::Op::TextDraw { text: drawn } => {
+                push_pdf_string(drawn, text);
+            }
+            pdf::content::Op::TextDrawAdjusted { array } => {
+                for item in array {
+                    if let pdf::content::TextDrawAdjusted::Text(drawn) = item {
+                        push_pdf_string(drawn, text);
+                    }
+                }
+            }
+            pdf::content::Op::TextNewline | pdf::content::Op::MoveTextPosition { .. }
+                if !text.ends_with('\n') && !text.is_empty() =>
+            {
+                text.push('\n');
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push_pdf_string(drawn: &pdf::primitive::PdfString, text: &mut String) {
+    let decoded = drawn.to_string_lossy();
+    if decoded.is_empty() {
+        return;
+    }
+    if !text.is_empty()
+        && !text.ends_with(char::is_whitespace)
+        && !decoded.starts_with(char::is_whitespace)
+    {
+        text.push(' ');
+    }
+    text.push_str(&decoded);
 }
 
 fn extract_zip_xml(bytes: &[u8]) -> Result<String, TextHashError> {

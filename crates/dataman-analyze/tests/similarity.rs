@@ -5,8 +5,8 @@
 use std::io::Cursor;
 
 use dataman_analyze::{
-    FileKindGuess, HashedFile, MatchLimits, MemoryBudget, classify_mime, find_pairs, hash_typed,
-    heic_enabled, looks_like_heic, pair_matches, preview_pair, search_pdq,
+    FileKindGuess, HashedFile, MatchLimits, MemoryBudget, classify_mime, extract_text, find_pairs,
+    hash_typed, heic_enabled, looks_like_heic, pair_matches, preview_pair, search_pdq,
 };
 use dataman_model::TypeHashStatus;
 use image::{ImageBuffer, ImageFormat, Rgb};
@@ -107,6 +107,49 @@ fn near_text_matches_and_unrelated_text_does_not() {
     let c = hashed(3, other, "text/plain", FileKindGuess::Document);
     assert!(pair_matches(&a, &b, MatchLimits::default()).is_some());
     assert!(pair_matches(&a, &c, MatchLimits::default()).is_none());
+}
+
+#[test]
+fn pdf_text_extracts_and_near_pdfs_match() {
+    let original = pdf_with_text(
+        "the quick brown fox jumps over the lazy dog and keeps running through the field",
+    );
+    let edited = pdf_with_text(
+        "the quick brown fox jumps over the lazy dog and keeps running through the yard",
+    );
+    let other = pdf_with_text(
+        "completely different words about tax forms invoices and quarterly reports only",
+    );
+    let extracted = extract_text(&original, Some("application/pdf")).unwrap();
+    assert!(extracted.contains("quick brown fox"));
+    let a = hashed(1, &original, "application/pdf", FileKindGuess::Document);
+    let b = hashed(2, &edited, "application/pdf", FileKindGuess::Document);
+    let c = hashed(3, &other, "application/pdf", FileKindGuess::Document);
+    assert_eq!(
+        hash_typed(
+            &original,
+            Some("application/pdf"),
+            FileKindGuess::Document,
+            &budget()
+        )
+        .status,
+        TypeHashStatus::Done
+    );
+    assert!(pair_matches(&a, &b, MatchLimits::default()).is_some());
+    assert!(pair_matches(&a, &c, MatchLimits::default()).is_none());
+}
+
+#[test]
+fn damaged_pdf_does_not_crash() {
+    let junk = b"%PDF-1.4\nthis is not a valid pdf body";
+    let hashed = hash_typed(
+        junk,
+        Some("application/pdf"),
+        FileKindGuess::Document,
+        &budget(),
+    );
+    assert_ne!(hashed.status, TypeHashStatus::Done);
+    assert!(extract_text(junk, Some("application/pdf")).is_err());
 }
 
 #[test]
@@ -307,6 +350,41 @@ fn record_similarity_search_speed() {
         elapsed.as_secs_f64() < 5.0,
         "similarity search slowed down to {elapsed:?}"
     );
+}
+
+fn pdf_with_text(text: &str) -> Vec<u8> {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('(', "\\(")
+        .replace(')', "\\)");
+    let stream = format!("BT /F1 12 Tf 10 100 Td ({escaped}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", index + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
 }
 
 fn wav_melody(kind: u8, seconds: f32) -> Vec<u8> {

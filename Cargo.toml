@@ -44,7 +44,7 @@ heif-oxide = "0.4.0"
 rusty-chromaprint = "0.3.0"
 hound = "3.5.1"
 claxon = "0.4.3"
-lopdf = "0.48.0"
+pdf = "0.10.0"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 libc = "0.2.192"
 fluent-syntax = "0.12.0"
