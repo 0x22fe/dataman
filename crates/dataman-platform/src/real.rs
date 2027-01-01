@@ -303,6 +303,32 @@ impl FileSystem for RealFs {
         }
         Ok(())
     }
+
+    fn clone_file(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
+        let meta = self.metadata(from)?;
+        if meta.kind != FileKind::File {
+            return Err(PlatformError::io(
+                from,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "only a regular file can be cloned",
+                ),
+            ));
+        }
+        if meta.cloud_placeholder {
+            return Err(PlatformError::CloudPlaceholder {
+                path: from.to_path_buf(),
+            });
+        }
+        #[cfg(unix)]
+        {
+            crate::sys::unix::clone_file(from, to)
+        }
+        #[cfg(windows)]
+        {
+            crate::sys::windows::clone_file(from, to)
+        }
+    }
 }
 
 /// True when `path` lives on a network mount, including mapped Windows drives

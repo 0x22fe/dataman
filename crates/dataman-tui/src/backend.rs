@@ -74,6 +74,13 @@ pub enum UiCommand {
     StartCatalog(UiCatalogRequest),
     /// Build an exact-dedupe plan.
     StartDedupe(UiDedupeRequest),
+    /// Build a patch plan for one near-duplicate.
+    StartPatch {
+        /// File that will be replaced by a patch.
+        original: String,
+        /// File that stays.
+        keeper: String,
+    },
     /// Commit an approved plan.
     CommitPlan {
         /// Plan id.

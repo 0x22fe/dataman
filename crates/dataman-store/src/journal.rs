@@ -10,6 +10,7 @@ use dataman_model::{
     OperationStatus, PlanKind, PlanState, StoredPath, UndoState,
 };
 
+use crate::journal_patch::{self, PatchInsert, PatchRow};
 use crate::journal_plan::{
     self, ApprovalInsert, ApprovalRow, FileChangeDone, FileChangeDraft, FileChangeRetarget,
     FileChangeStart, PlanFileChange, PlanGroupInsert, PlanGroupRow, PlanRow,
@@ -358,6 +359,14 @@ enum JournalMsg {
         plan_id: [u8; 16],
         volume_id: i64,
         path: StoredPath,
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    UpsertPatch {
+        patch: PatchInsert,
+        reply: mpsc::Sender<Result<i64, StoreError>>,
+    },
+    DeletePatch {
+        patch_path: StoredPath,
         reply: mpsc::Sender<Result<(), StoreError>>,
     },
     Shutdown,
@@ -835,6 +844,26 @@ impl JournalDb {
         })
     }
 
+    /// Insert or replace a patch row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn upsert_patch(&self, patch: PatchInsert) -> Result<i64, StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::UpsertPatch { patch, reply })
+    }
+
+    /// Drop a patch row after restore or when the patch file is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn delete_patch(&self, patch_path: StoredPath) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::DeletePatch { patch_path, reply })
+    }
+
     fn plan_call<T>(
         &self,
         build: impl FnOnce(mpsc::Sender<Result<T, StoreError>>) -> JournalMsg,
@@ -1288,6 +1317,36 @@ impl JournalReader {
         Ok(ids)
     }
 
+    /// Every stored patch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn list_patches(&self) -> Result<Vec<PatchRow>, StoreError> {
+        journal_patch::list_patches(&self.connection, &self.path)
+    }
+
+    /// Patches that depend on `keeper_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn patches_for_keeper(
+        &self,
+        keeper_path: &StoredPath,
+    ) -> Result<Vec<PatchRow>, StoreError> {
+        journal_patch::patches_for_keeper(&self.connection, &self.path, keeper_path)
+    }
+
+    /// One patch by path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn patch_by_path(&self, patch_path: &StoredPath) -> Result<Option<PatchRow>, StoreError> {
+        journal_patch::patch_by_path(&self.connection, &self.path, patch_path)
+    }
+
     /// Every file-change row, for a disk comparison after journal restore.
     ///
     /// # Errors
@@ -1652,6 +1711,12 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
                     volume_id,
                     &stage_path,
                 ));
+            }
+            JournalMsg::UpsertPatch { patch, reply } => {
+                let _ = reply.send(journal_patch::upsert_patch(&connection, &path, &patch));
+            }
+            JournalMsg::DeletePatch { patch_path, reply } => {
+                let _ = reply.send(journal_patch::delete_patch(&connection, &path, &patch_path));
             }
             JournalMsg::Shutdown => break,
         }

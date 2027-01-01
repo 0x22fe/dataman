@@ -483,10 +483,16 @@ fn build_kind_plan(
         }
         ChangeKind::WritePatch => {
             let from = tree.join("orig.txt");
+            let keeper = tree.join("keep.txt");
             let to = tree.join("orig.txt.patch");
-            fs::write(&from, b"patch-src").unwrap();
+            let body = b"alpha beta gamma delta epsilon zeta eta theta iota kappa\n".repeat(40);
+            fs::write(&keeper, &body).unwrap();
+            let mut original = body.clone();
+            original.extend_from_slice(b"edited line\n");
+            fs::write(&from, &original).unwrap();
             let from_check = from.clone();
             let to_check = to.clone();
+            let keeper_check = keeper.clone();
             (
                 vec![PlanChangeDraft {
                     group: None,
@@ -494,16 +500,27 @@ fn build_kind_plan(
                     kind,
                     old_path: Some(from),
                     new_path: Some(to),
-                    keeper_path: None,
+                    keeper_path: Some(keeper),
                     meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(from_check.exists());
-                    assert_eq!(fs::read(&to_check).unwrap(), b"patch-src");
+                    let patch = fs::read(&to_check).unwrap();
+                    let header = dataman_analyze::parse_header(&patch).unwrap();
+                    let keeper_bytes = fs::read(&keeper_check).unwrap();
+                    let restored = dataman_analyze::restore_bytes(&keeper_bytes, &patch).unwrap();
+                    assert_eq!(
+                        dataman_analyze::sha256_hex(&restored),
+                        header.original_sha256
+                    );
+                    assert!(patch.starts_with(b"DATAMAN-PATCH 1\n"));
                 }) as Box<dyn Fn()>,
             )
         }
-        ChangeKind::RemoveOldName | ChangeKind::RestoreFromTrash | ChangeKind::RestoreCopy => {
+        ChangeKind::RemoveOldName
+        | ChangeKind::RestoreFromTrash
+        | ChangeKind::RestoreCopy
+        | ChangeKind::RestorePatch => {
             unreachable!()
         }
     };

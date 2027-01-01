@@ -8,10 +8,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use dataman_engine::{
     CancelToken, CatalogRequest, ClashChoice, CommitControl, CommitRequest, DedupeRemoval,
     DedupeRequest, EngineError, FindRequest, HistoryListRequest, HistoryShowRequest,
-    PlanEditRequest, PlanListRequest, PlanShowRequest, StatsBy, StatsRequest, UndoRequest,
-    abandon_plan, approve_plan, commit_plan, create_dedupe_plan, create_undo_plan, default_removal,
-    edit_plan, list_devices, list_history, list_plans, parse_larger, parse_since, pause_plan,
-    reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history, show_plan,
+    PatchCreateRequest, PatchRestoreRequest, PlanEditRequest, PlanListRequest, PlanShowRequest,
+    StatsBy, StatsRequest, UndoRequest, abandon_plan, approve_plan, commit_plan,
+    create_dedupe_plan, create_patch_plan, create_restore_plan, create_undo_plan, default_removal,
+    edit_plan, list_devices, list_history, list_patches, list_plans, parse_larger, parse_since,
+    pause_plan, reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history,
+    show_plan, verify_patches,
 };
 use dataman_locale::{LanguageChoice, Locale, is_yes, resolve_language};
 use dataman_model::ApprovalChannel;
@@ -32,7 +34,7 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
                   With no command it opens the TUI. This build catalogs files, lists devices,
                   shows stats, finds files, lists history, undoes a saved operation,
-                  builds exact-dedupe plans and commits saved plans. The MCP server lands later."
+                  builds exact-dedupe and patch plans and commits saved plans. The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -152,6 +154,42 @@ pub enum Command {
         #[command(subcommand)]
         action: PlanCommand,
     },
+    /// Create, restore, verify or list byte-exact patches.
+    Patch {
+        /// Patch action.
+        #[command(subcommand)]
+        action: PatchCommand,
+    },
+}
+
+/// Patch subcommands.
+#[derive(Debug, Subcommand)]
+pub enum PatchCommand {
+    /// Build a patch and save a plan. Disk files stay unchanged until commit.
+    Create {
+        /// File that will be replaced by a patch.
+        original: PathBuf,
+        /// File that stays.
+        keeper: PathBuf,
+        /// Create even when the saving is below the threshold.
+        #[arg(long)]
+        force: bool,
+        /// How to remove the original after the patch is written: trash or delete.
+        #[arg(long, value_enum)]
+        remove: Option<RemoveArg>,
+    },
+    /// Save a plan that restores the original from a patch.
+    Restore {
+        /// Patch file.
+        patch: PathBuf,
+    },
+    /// Check that a patch, or every recorded patch, restores exactly.
+    Verify {
+        /// Patch file. With no path, check every recorded patch.
+        patch: Option<PathBuf>,
+    },
+    /// List recorded patches.
+    List,
 }
 
 /// Removal method for extra copies.
@@ -906,6 +944,12 @@ impl Cli {
                 };
                 run_plan(self, store, &locale, action)
             }
+            Some(Command::Patch { action }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                run_patch(self, store, &locale, action)
+            }
         }
     }
 }
@@ -1045,6 +1089,122 @@ fn run_plan(
                 Err(error) => plan_error(locale, error),
             }
         }
+    }
+}
+
+fn run_patch(
+    cli: &Cli,
+    store: &Store,
+    locale: &Locale,
+    action: &PatchCommand,
+) -> Result<CliOutcome, String> {
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    match action {
+        PatchCommand::Create {
+            original,
+            keeper,
+            force,
+            remove,
+        } => {
+            let removal = match remove {
+                Some(RemoveArg::Trash) => DedupeRemoval::Trash,
+                Some(RemoveArg::Delete) => DedupeRemoval::Delete,
+                None => default_removal(store),
+            };
+            match create_patch_plan(
+                store,
+                Arc::new(process_fs()),
+                PatchCreateRequest {
+                    original: original.clone(),
+                    keeper: keeper.clone(),
+                    force: *force,
+                    removal,
+                    watch_folders: !cli.no_watch,
+                    source: OperationSource::Cli,
+                    app_version: version,
+                },
+            ) {
+                Ok(report) => {
+                    if cli.json {
+                        print_json(&report);
+                    } else {
+                        print_patch_plan(locale, &report);
+                    }
+                    Ok(CliOutcome { code: 0 })
+                }
+                Err(error) => {
+                    eprintln!("{}", locale_error(locale, &error));
+                    Ok(CliOutcome {
+                        code: error.exit_code(),
+                    })
+                }
+            }
+        }
+        PatchCommand::Restore { patch } => match create_restore_plan(
+            store,
+            Arc::new(process_fs()),
+            PatchRestoreRequest {
+                patch: patch.clone(),
+                watch_folders: !cli.no_watch,
+                source: OperationSource::Cli,
+                app_version: version,
+            },
+        ) {
+            Ok(report) => {
+                if cli.json {
+                    print_json(&report);
+                } else {
+                    print_patch_plan(locale, &report);
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        PatchCommand::Verify { patch } => match verify_patches(
+            store,
+            &process_fs(),
+            patch.as_deref(),
+            OperationSource::Cli,
+            &version,
+        ) {
+            Ok(report) => {
+                if cli.json {
+                    print_json(&report);
+                } else {
+                    print_patch_verify(locale, &report);
+                }
+                Ok(CliOutcome {
+                    code: if report.failed.is_empty() { 0 } else { 1 },
+                })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
+        PatchCommand::List => match list_patches(store, OperationSource::Cli, &version) {
+            Ok(report) => {
+                if cli.json {
+                    print_json(&report);
+                } else {
+                    print_patch_list(locale, &report);
+                }
+                Ok(CliOutcome { code: 0 })
+            }
+            Err(error) => {
+                eprintln!("{}", locale_error(locale, &error));
+                Ok(CliOutcome {
+                    code: error.exit_code(),
+                })
+            }
+        },
     }
 }
 
@@ -1464,6 +1624,12 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
             ]
         )
     );
+    for warning in &report.warnings {
+        println!(
+            "{}",
+            locale.text_args("patch-clone-warning", &[("detail", warning.clone())])
+        );
+    }
     for file in &report.files {
         println!(
             "{}",
@@ -1534,6 +1700,12 @@ fn print_dedupe_plan(locale: &Locale, report: &dataman_engine::DedupePlanReport)
                 )
             );
         }
+        if let Some(saving) = set.patch_saving_bytes {
+            println!(
+                "{}",
+                locale.text_args("dedupe-patch-saving", &[("bytes", saving.to_string())])
+            );
+        }
         for line in &set.preview {
             println!(
                 "{}",
@@ -1551,6 +1723,80 @@ fn print_dedupe_plan(locale: &Locale, report: &dataman_engine::DedupePlanReport)
         );
     }
     println!("{}", locale.text("dedupe-approve-hint"));
+}
+
+fn print_patch_plan(locale: &Locale, report: &dataman_engine::PatchPlanReport) {
+    println!(
+        "{}",
+        locale.text_args(
+            "patch-plan",
+            &[
+                ("id", report.plan.id.clone()),
+                ("digest", report.plan.digest.clone()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "patch-saving",
+            &[
+                ("original", report.original.clone()),
+                ("keeper", report.keeper.clone()),
+                ("patch", report.patch.clone()),
+                ("saving", report.saving_bytes.to_string()),
+                ("patch_bytes", report.patch_bytes.to_string()),
+            ]
+        )
+    );
+    if let Some(warning) = &report.warning {
+        println!("{}", locale.text("patch-clone-warning-plain"));
+        let _ = warning;
+    }
+    println!("{}", locale.text("dedupe-approve-hint"));
+}
+
+fn print_patch_list(locale: &Locale, report: &dataman_engine::PatchListReport) {
+    if report.patches.is_empty() {
+        println!("{}", locale.text("patch-list-empty"));
+        return;
+    }
+    for item in &report.patches {
+        println!(
+            "{}",
+            locale.text_args(
+                "patch-list-line",
+                &[
+                    ("patch", item.patch.clone()),
+                    ("keeper", item.keeper.clone()),
+                ]
+            )
+        );
+        if item.warning.is_some() {
+            println!("{}", locale.text("patch-clone-warning-plain"));
+        }
+    }
+}
+
+fn print_patch_verify(locale: &Locale, report: &dataman_engine::PatchVerifyReport) {
+    for path in &report.ok {
+        println!(
+            "{}",
+            locale.text_args("patch-verify-ok", &[("path", path.clone())])
+        );
+    }
+    for path in &report.failed {
+        println!(
+            "{}",
+            locale.text_args("patch-verify-failed", &[("path", path.clone())])
+        );
+    }
+    for warning in &report.warnings {
+        println!(
+            "{}",
+            locale.text_args("patch-clone-warning", &[("detail", warning.clone())])
+        );
+    }
 }
 
 fn print_undo_plan(locale: &Locale, report: &dataman_engine::UndoPlanReport) {

@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{CString, OsStr};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -23,6 +23,34 @@ use crate::meta::{FileKind, FileMeta};
 pub fn uid() -> u32 {
     // SAFETY: getuid has no preconditions.
     unsafe { libc::getuid() }
+}
+
+/// Kill this process at once. Drop does not run, and a piped core handler
+/// such as `systemd-coredump` does not hold the process open.
+#[cfg(target_os = "linux")]
+pub fn abort_process() -> ! {
+    disable_core_dump();
+    std::process::abort();
+}
+
+/// Stop this process from handing a core dump to the kernel's pipe handler.
+///
+/// A pipe handler still runs when the core size limit is 0, and the crashing
+/// process waits until that handler exits. Clearing the dumpable flag skips
+/// the handler, so a crash-test abort ends immediately.
+#[cfg(target_os = "linux")]
+pub fn disable_core_dump() {
+    // SAFETY: prctl with PR_SET_DUMPABLE only changes this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+}
+
+/// True when this process will not hand a core dump to a pipe handler.
+#[cfg(all(test, target_os = "linux"))]
+pub fn core_dump_disabled() -> bool {
+    // SAFETY: prctl with PR_GET_DUMPABLE only reads this process.
+    unsafe { libc::prctl(libc::PR_GET_DUMPABLE) == 0 }
 }
 
 /// Prepare the process so reading a dataless cloud file fails instead of downloading.
@@ -593,6 +621,72 @@ fn macos_rotational(source: &str) -> Option<bool> {
         return None;
     }
     Some(solid == 0)
+}
+
+/// Clone `from` to `to` with the OS copy-on-write call. Never overwrites.
+pub fn clone_file(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    if to.exists() {
+        return Err(PlatformError::AlreadyExists {
+            path: to.to_path_buf(),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let src = c_string(from)?;
+        let dst = c_string(to)?;
+        // SAFETY: both paths are valid C strings; clonefile does not follow a
+        // destination that we already refused.
+        let rc = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(PlatformError::io(from, io::Error::last_os_error()))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_ficlone(from, to)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err(PlatformError::io(
+            from,
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this filesystem cannot clone files",
+            ),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ficlone(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    use std::os::unix::io::AsRawFd;
+    let source = File::open(from).map_err(|source_err| PlatformError::io(from, source_err))?;
+    let dest = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|source_err| {
+            if source_err.kind() == io::ErrorKind::AlreadyExists {
+                PlatformError::AlreadyExists {
+                    path: to.to_path_buf(),
+                }
+            } else {
+                PlatformError::io(to, source_err)
+            }
+        })?;
+    // libc::FICLONE is libc::Ioctl: c_ulong on Linux gnu, c_int on Linux musl.
+    // SAFETY: both descriptors are open files; FICLONE clones extents.
+    let rc = unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) };
+    if rc == 0 {
+        dest.sync_all()
+            .map_err(|source_err| PlatformError::io(to, source_err))?;
+        return Ok(());
+    }
+    drop(dest);
+    let _ = fs::remove_file(to);
+    Err(PlatformError::io(from, io::Error::last_os_error()))
 }
 
 fn c_string(path: &Path) -> Result<CString, PlatformError> {

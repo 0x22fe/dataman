@@ -366,7 +366,7 @@ fn assess(
         Some(ChangeKind::WritePatch) => assess_patch(fs, change, path, later),
         Some(ChangeKind::CreateFolder) => assess_created_folder(fs, change, path, later),
         Some(ChangeKind::RemoveEmptyFolder) => assess_removed_folder(fs, change, path, later),
-        Some(ChangeKind::RestoreFromTrash | ChangeKind::RestoreCopy) => {
+        Some(ChangeKind::RestoreFromTrash | ChangeKind::RestoreCopy | ChangeKind::RestorePatch) => {
             assess_moved(fs, change, path, later, request.on_clash)
         }
         None => Ok(item(
@@ -532,6 +532,10 @@ fn assess_patch(
     path: String,
     later: bool,
 ) -> Result<UndoItem, EngineError> {
+    let patch = change.new_path.as_deref().map(stored_to_path).transpose()?;
+    if patch.as_ref().is_some_and(|path| fs.metadata(path).is_ok()) {
+        return Ok(item(change, path, UndoReadiness::Ready, None, later));
+    }
     let original = change.old_path.as_deref().map(stored_to_path).transpose()?;
     if original
         .as_ref()
@@ -543,7 +547,7 @@ fn assess_patch(
         change,
         path,
         UndoReadiness::NotPossible,
-        Some("original file is missing".to_string()),
+        Some("patch and original are missing".to_string()),
         later,
     ))
 }
@@ -733,13 +737,50 @@ fn reverse_draft(
                 Ok(None)
             }
         }
-        Some(ChangeKind::WritePatch) => Ok(Some(PlanChangeDraft {
+        Some(ChangeKind::WritePatch) => {
+            if old_path
+                .as_ref()
+                .is_some_and(|path| fs.metadata(path).is_err())
+                && new_path
+                    .as_ref()
+                    .is_some_and(|path| fs.metadata(path).is_ok())
+            {
+                Ok(Some(PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::RestorePatch,
+                    old_path: new_path,
+                    new_path: old_path,
+                    keeper_path: change
+                        .keeper_path
+                        .as_deref()
+                        .map(stored_to_path)
+                        .transpose()?,
+                    meta_json: restore_meta,
+                }))
+            } else {
+                Ok(Some(PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: ChangeKind::DeletePermanently,
+                    old_path: new_path,
+                    new_path: None,
+                    keeper_path: None,
+                    meta_json: restore_meta,
+                }))
+            }
+        }
+        Some(ChangeKind::RestorePatch) => Ok(Some(PlanChangeDraft {
             group: None,
             depends_on_sequence: None,
-            kind: ChangeKind::DeletePermanently,
+            kind: ChangeKind::WritePatch,
             old_path: new_path,
-            new_path: None,
-            keeper_path: old_path,
+            new_path: old_path,
+            keeper_path: change
+                .keeper_path
+                .as_deref()
+                .map(stored_to_path)
+                .transpose()?,
             meta_json: restore_meta,
         })),
         Some(ChangeKind::CreateFolder) => Ok(Some(PlanChangeDraft {

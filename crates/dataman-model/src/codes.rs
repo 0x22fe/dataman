@@ -489,6 +489,8 @@ code_enum! {
         RestoreFromTrash = 9,
         /// Copy a surviving identical file back, without removing the source.
         RestoreCopy = 10,
+        /// Rebuild an original file from a patch and its keeper.
+        RestorePatch = 11,
     }
 }
 

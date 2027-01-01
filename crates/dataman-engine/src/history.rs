@@ -106,6 +106,8 @@ pub struct HistoryShowReport {
     pub files_undoable: i64,
     /// Journal operation number of this show, if recorded.
     pub operation_id: Option<i64>,
+    /// Warnings, including the clone warning for patches without a keeper copy.
+    pub warnings: Vec<String>,
 }
 
 /// One file change in history.
@@ -288,6 +290,7 @@ pub fn show_history(
             files_undone,
             files_undoable,
             operation_id,
+            warnings: patch_warnings(store),
         })
     })();
     finish_history(store, operation_id, &result);
@@ -484,6 +487,26 @@ fn change_state_name(code: i64) -> String {
         Some(state) => format!("{state:?}").to_ascii_lowercase(),
         None => format!("state_{code}"),
     }
+}
+
+fn patch_warnings(store: &Store) -> Vec<String> {
+    let Ok(reader) = store.journal().reader() else {
+        return Vec::new();
+    };
+    let Ok(rows) = reader.list_patches() else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for row in rows {
+        if row.keeper_clone.is_none() {
+            warnings.push(format!(
+                "{}: {}",
+                row.patch_path.to_display_string(),
+                crate::patch::CLONE_WARNING
+            ));
+        }
+    }
+    warnings
 }
 
 fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {

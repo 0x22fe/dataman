@@ -110,31 +110,34 @@ impl CatalogControl {
         self.inner.cancel.is_cancelled()
     }
 
-    /// Acknowledge cancel at once.
+    /// Acknowledge cancel at once. Never waits for a catalog lock.
     pub fn cancel(&self) {
         self.inner.cancel.cancel();
-        if let Ok(pool) = self.inner.pool.lock()
+        if let Ok(pool) = self.inner.pool.try_lock()
             && let Some(pool) = pool.as_ref()
         {
             pool.cancel();
         }
-        self.update(|progress| {
+        self.update_now(|progress| {
             progress.cancelled = true;
         });
     }
 
     /// Pause after the current listing step or analysis batch.
+    ///
+    /// The paused flag is atomic, so the UI thread can call this without
+    /// waiting for a progress update that is already in flight.
     pub fn pause(&self) {
         self.inner.paused.store(true, Ordering::SeqCst);
-        self.update(|progress| {
+        self.update_now(|progress| {
             progress.paused = true;
         });
     }
 
-    /// Resume a paused run.
+    /// Resume a paused run. Never waits for a catalog lock.
     pub fn resume(&self) {
         self.inner.paused.store(false, Ordering::SeqCst);
-        self.update(|progress| {
+        self.update_now(|progress| {
             progress.paused = false;
         });
     }
@@ -171,14 +174,14 @@ impl CatalogControl {
         }
     }
 
-    /// Apply a stuck-read choice to `device`.
+    /// Apply a stuck-read choice to `device`. Never waits for a catalog lock.
     pub fn decide_stuck(&self, device: &str, choice: StuckChoice) {
-        if let Ok(pool) = self.inner.pool.lock()
+        if let Ok(pool) = self.inner.pool.try_lock()
             && let Some(pool) = pool.as_ref()
         {
             pool.decide_stuck(device, choice);
         }
-        self.update(|progress| {
+        self.update_now(|progress| {
             progress.stuck = None;
         });
     }
@@ -186,11 +189,15 @@ impl CatalogControl {
     /// Latest progress snapshot.
     #[must_use]
     pub fn progress(&self) -> CatalogProgress {
-        self.inner
+        let mut progress = self
+            .inner
             .progress
             .try_lock()
             .map(|guard| guard.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        progress.paused = self.is_paused();
+        progress.cancelled = self.is_cancelled();
+        progress
     }
 
     /// Record listing or analysis counters.
@@ -273,6 +280,13 @@ impl CatalogControl {
         }
     }
 
+    /// Update progress from the UI thread. A busy lock is left for the next poll.
+    fn update_now(&self, edit: impl FnOnce(&mut CatalogProgress)) {
+        if let Ok(mut progress) = self.inner.progress.try_lock() {
+            edit(&mut progress);
+        }
+    }
+
     fn worker_progress(&self) -> Option<Progress> {
         self.inner
             .pool
@@ -290,5 +304,31 @@ impl CatalogControl {
             *last = (Instant::now(), bytes_done);
         }
         Some(bytes_done as f64 / elapsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CatalogControl;
+    use dataman_analyze::CancelToken;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pause_and_cancel_return_while_progress_is_locked() {
+        let control = CatalogControl::new(CancelToken::new());
+        let _guard = control.inner.progress.lock().expect("progress lock");
+        let started = Instant::now();
+        control.pause();
+        control.cancel();
+        assert!(control.is_paused());
+        assert!(control.is_cancelled());
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "pause and cancel waited {:?}",
+            started.elapsed()
+        );
+        let progress = control.progress();
+        assert!(progress.paused);
+        assert!(progress.cancelled);
     }
 }

@@ -38,19 +38,50 @@ pub use identity::FileId;
 pub use meta::{DirEntry, FileKind, FileMeta, TrashReceipt};
 pub use reader::{FileReader, OsFileReader, WrappedReader};
 pub use real::{RealFs, path_is_network};
+
+#[cfg(all(test, target_os = "linux"))]
+mod dump_tests {
+    #[test]
+    fn crash_abort_clears_the_linux_dumpable_flag() {
+        crate::sys::unix::disable_core_dump();
+        assert!(crate::sys::unix::core_dump_disabled());
+    }
+}
 pub use timeout::{DEVICE_QUERY_TIMEOUT, with_timeout};
 pub use watch::{FolderWatch, WatchEvent, WatchPoll};
 
 /// Kill this process at once. Test crash points use this so Drop does not run.
+///
+/// Windows ends the process without waiting for Windows Error Reporting. Linux
+/// clears the dumpable flag first, so a piped core handler such as
+/// `systemd-coredump` cannot hold the abort open.
 pub fn abort_process() -> ! {
     #[cfg(windows)]
     {
         sys::windows::abort_process();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        sys::unix::abort_process();
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         std::process::abort();
     }
+}
+
+/// One live process: id, parent id, and start identity.
+#[cfg(windows)]
+pub use sys::windows::ProcessEntry;
+
+/// List live processes.
+///
+/// Windows reads the table with `NtQuerySystemInformation`, so the hook
+/// self-test does not start PowerShell or block in a Toolhelp snapshot.
+#[cfg(windows)]
+#[must_use]
+pub fn list_processes() -> Vec<ProcessEntry> {
+    sys::windows::list_processes()
 }
 
 /// True when `pid` still names a live process.

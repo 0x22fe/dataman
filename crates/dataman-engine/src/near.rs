@@ -254,7 +254,17 @@ fn build_set(
             }
         }
     }
-    names.sort_by(|left, right| left.path.cmp(&right.path));
+    let keeper_path = keeper_files
+        .first()
+        .map(|file| file.path.to_display_string())
+        .unwrap_or_default();
+    names.sort_by(|left, right| {
+        let left_keeper = left.path == keeper_path;
+        let right_keeper = right.path == keeper_path;
+        right_keeper
+            .cmp(&left_keeper)
+            .then(left.path.cmp(&right.path))
+    });
     let preview = preview_members(fs, keeper_id, members, files);
     Ok(DedupeSet {
         title,
@@ -264,6 +274,8 @@ fn build_set(
         names,
         keep_all: true,
         preview,
+        keeper: keeper_path,
+        patch_saving_bytes: None,
     })
 }
 

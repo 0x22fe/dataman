@@ -883,6 +883,7 @@ fn change_kind_name(code: i64) -> &'static str {
         Some(ChangeKind::RemoveEmptyFolder) => "remove_empty_folder",
         Some(ChangeKind::RestoreFromTrash) => "restore_from_trash",
         Some(ChangeKind::RestoreCopy) => "restore_copy",
+        Some(ChangeKind::RestorePatch) => "restore_patch",
         None => "unknown",
     }
 }

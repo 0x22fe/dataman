@@ -15,6 +15,9 @@ use crate::error::PlatformError;
 use crate::identity::FileId;
 use crate::meta::{FileKind, FileMeta};
 use dataman_model::{DeviceCapability, DeviceClass};
+use windows_sys::Wdk::System::SystemInformation::{
+    NtQuerySystemInformation, SystemProcessInformation,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
 };
@@ -38,6 +41,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     TerminateProcess,
 };
+use windows_sys::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
 
 const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
 
@@ -57,6 +61,118 @@ pub fn abort_process() -> ! {
         TerminateProcess(GetCurrentProcess(), 99);
     }
     std::process::abort();
+}
+
+/// One live process from a system process list.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessEntry {
+    /// Process id.
+    pub pid: u32,
+    /// Parent process id.
+    pub ppid: u32,
+    /// Creation time as a Windows file time, or 0 when it cannot be read.
+    pub start: u64,
+}
+
+/// `STATUS_INFO_LENGTH_MISMATCH`: the buffer is too small for the process list.
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+/// List live processes without starting PowerShell or taking a Toolhelp snapshot.
+///
+/// The hook self-test runs under the GitHub Actions `pwsh` step. Starting
+/// PowerShell can close that step's console pipe. A Toolhelp snapshot can also
+/// block while a compiler loads a DLL, and the self-test deadline is not
+/// checked until the snapshot returns.
+#[must_use]
+pub fn list_processes() -> Vec<ProcessEntry> {
+    let mut size = 64 * 1024_u32;
+    for _ in 0..8 {
+        let mut buf = vec![0_u8; size as usize];
+        let mut needed = 0_u32;
+        // SAFETY: `buf` is writable for `size` bytes, and `needed` is a valid out pointer.
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SystemProcessInformation,
+                buf.as_mut_ptr().cast(),
+                size,
+                &mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            size = needed.saturating_add(16 * 1024).max(size.saturating_mul(2));
+            continue;
+        }
+        if status < 0 {
+            return Vec::new();
+        }
+        return parse_process_information(&buf);
+    }
+    Vec::new()
+}
+
+fn parse_process_information(buf: &[u8]) -> Vec<ProcessEntry> {
+    let mut rows = Vec::new();
+    let mut offset = 0_usize;
+    let entry_size = std::mem::size_of::<SYSTEM_PROCESS_INFORMATION>();
+    while offset.saturating_add(entry_size) <= buf.len() {
+        let Some(next) = read_u32(buf, offset) else {
+            break;
+        };
+        let Some(start) = read_u64(buf, offset + CREATE_TIME_OFFSET) else {
+            break;
+        };
+        let Some(pid) = read_usize(buf, offset + PID_OFFSET) else {
+            break;
+        };
+        let Some(ppid) = read_usize(buf, offset + PPID_OFFSET) else {
+            break;
+        };
+        rows.push(ProcessEntry {
+            pid: pid as u32,
+            ppid: ppid as u32,
+            start,
+        });
+        if next == 0 {
+            break;
+        }
+        let following = offset.saturating_add(next as usize);
+        if following <= offset {
+            break;
+        }
+        offset = following;
+    }
+    rows
+}
+
+/// Byte offset of `CreateTime` in `SYSTEM_PROCESS_INFORMATION`.
+const CREATE_TIME_OFFSET: usize = 0x20;
+/// Byte offset of `UniqueProcessId` on 64-bit Windows.
+const PID_OFFSET: usize = 0x50;
+/// Byte offset of `InheritedFromUniqueProcessId` on 64-bit Windows.
+const PPID_OFFSET: usize = 0x58;
+
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("Windows process listing expects 64-bit SYSTEM_PROCESS_INFORMATION offsets");
+
+const _: () =
+    assert!(std::mem::offset_of!(SYSTEM_PROCESS_INFORMATION, UniqueProcessId) == PID_OFFSET);
+const _: () = assert!(std::mem::offset_of!(SYSTEM_PROCESS_INFORMATION, Reserved2) == PPID_OFFSET);
+
+fn read_u32(buf: &[u8], offset: usize) -> Option<u32> {
+    let bytes = buf.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_u64(buf: &[u8], offset: usize) -> Option<u64> {
+    let bytes = buf.get(offset..offset + 8)?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
+}
+
+fn read_usize(buf: &[u8], offset: usize) -> Option<usize> {
+    let bytes = buf.get(offset..offset + std::mem::size_of::<usize>())?;
+    let mut raw = [0_u8; std::mem::size_of::<usize>()];
+    raw.copy_from_slice(bytes);
+    Some(usize::from_le_bytes(raw))
 }
 
 /// True when `pid` still names a live process.
@@ -453,6 +569,27 @@ fn open_handle(path: &Path, wide: &[u16]) -> Result<HANDLE, PlatformError> {
         return Err(PlatformError::io(path, io::Error::last_os_error()));
     }
     Ok(handle)
+}
+
+/// Clone `from` to `to` when ReFS block cloning is available.
+///
+/// This build reports cloning as unsupported on Windows and lets the caller
+/// store the patch with a warning. ReFS clone ioctls need extra privileges
+/// and a matching cluster layout.
+pub fn clone_file(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    if to.exists() {
+        return Err(PlatformError::AlreadyExists {
+            path: to.to_path_buf(),
+        });
+    }
+    let _ = from;
+    Err(PlatformError::io(
+        from,
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this filesystem cannot clone files",
+        ),
+    ))
 }
 
 fn close(handle: HANDLE) {

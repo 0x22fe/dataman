@@ -654,6 +654,33 @@ impl App {
                     },
                 );
             }
+        } else if key == "p" {
+            if let Some(plan) = self.snapshot.dedupe.as_ref()
+                && let Some(set) = plan.sets.get(self.dedupe_index)
+            {
+                let keeper = set
+                    .names
+                    .iter()
+                    .zip(set.kept.iter())
+                    .find(|(_, keep)| **keep)
+                    .map(|(name, _)| name.clone())
+                    .or_else(|| set.names.first().cloned());
+                let original = set
+                    .names
+                    .iter()
+                    .zip(set.kept.iter())
+                    .find(|(_, keep)| !**keep)
+                    .map(|(name, _)| name.clone())
+                    .or_else(|| {
+                        set.names
+                            .iter()
+                            .find(|name| keeper.as_ref() != Some(*name))
+                            .cloned()
+                    });
+                if let (Some(original), Some(keeper)) = (original, keeper) {
+                    self.send(backend, UiCommand::StartPatch { original, keeper });
+                }
+            }
         } else if key == "c" {
             if let Some(plan) = self.snapshot.plan.as_ref() {
                 self.send(

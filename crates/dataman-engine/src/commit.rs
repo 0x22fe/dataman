@@ -433,7 +433,7 @@ fn commit_one(
         })?;
         return Ok(CommitOne::Skipped);
     }
-    if !keeper_ok(fs, change)? {
+    if !keeper_ok(store, fs, change)? {
         store.journal().mark_change_finished(FileChangeDone {
             id: change.id,
             state: ChangeState::Skipped,
@@ -447,6 +447,31 @@ fn commit_one(
             error_message: Some("keeper was not confirmed".to_string()),
         })?;
         return Ok(CommitOne::Skipped);
+    }
+    if matches!(
+        ChangeKind::from_code(change.kind),
+        Some(ChangeKind::MoveToTrash | ChangeKind::DeletePermanently)
+    ) && let Some(bytes) = change.old_path.as_deref()
+    {
+        let path = stored_to_path(bytes)?;
+        if crate::patch::keeper_has_patches(store, fs, &path)? {
+            store.journal().mark_change_finished(FileChangeDone {
+                id: change.id,
+                state: ChangeState::Skipped,
+                new_path: None,
+                new_file_id: None,
+                new_size: None,
+                new_mtime_ns: None,
+                new_sha256: None,
+                trash_path: None,
+                undo_state: UndoState::NotCarriedOut,
+                error_message: Some(
+                    "a file with dependent patches cannot be removed until those patches are restored or dropped"
+                        .to_string(),
+                ),
+            })?;
+            return Ok(CommitOne::Skipped);
+        }
     }
 
     let old_path = change.old_path.as_deref().map(stored_to_path).transpose()?;
@@ -484,6 +509,7 @@ fn commit_one(
     flush_parents(fs, change)?;
     let needs_attention = outcome.state == ChangeState::NeedsAttention;
     store.journal().mark_change_finished(outcome)?;
+    crate::patch::sync_patch_row(store, fs, change)?;
     after_undo_commit(store, fs, change)?;
     if control.hit(change.sequence, CrashWhen::AfterDone) {
         return Err(EngineError::SimulatedCrash);
@@ -664,13 +690,39 @@ fn apply_change(
             let to = new_path.ok_or_else(|| EngineError::Safety {
                 message: "write patch needs the patch path".to_string(),
             })?;
+            let keeper = change
+                .keeper_path
+                .as_deref()
+                .map(stored_to_path)
+                .transpose()?
+                .ok_or_else(|| EngineError::Safety {
+                    message: "write patch needs the keeper path".to_string(),
+                })?;
             if fs.metadata(&to).is_ok() {
                 return Err(EngineError::Safety {
                     message: format!("{} already exists", to.display()),
                 });
             }
-            file_change(|| fs.copy_noreplace(&from, &to))?;
+            file_change(|| crate::patch::apply_write_patch(fs, &from, &to, &keeper))?;
             done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
+        }
+        ChangeKind::RestorePatch => {
+            let patch_path = old_path.ok_or_else(|| EngineError::Safety {
+                message: "restore patch needs the patch path".to_string(),
+            })?;
+            let original = new_path.ok_or_else(|| EngineError::Safety {
+                message: "restore patch needs the original path".to_string(),
+            })?;
+            let keeper = change
+                .keeper_path
+                .as_deref()
+                .map(stored_to_path)
+                .transpose()?
+                .ok_or_else(|| EngineError::Safety {
+                    message: "restore patch needs the keeper path".to_string(),
+                })?;
+            file_change(|| crate::patch::apply_restore_patch(fs, &patch_path, &original, &keeper))?;
+            done_from_path(fs, change.id, Some(&original), None, UndoState::CanUndo)
         }
         ChangeKind::RemoveEmptyFolder => {
             let path = old_path.or(new_path).ok_or_else(|| EngineError::Safety {
@@ -785,6 +837,7 @@ fn recover_started(
         match recover_one(fs, &change)? {
             Recover::Done(done) => {
                 store.journal().mark_change_finished(done)?;
+                crate::patch::sync_patch_row(store, fs, &change)?;
                 after_undo_commit(store, fs, &change)?;
             }
             Recover::Retry => {
@@ -912,7 +965,7 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
             (Some(old), Some(new)) if old.file_id == new.file_id => Ok(Recover::Retry),
             _ => Ok(Recover::Attention),
         },
-        ChangeKind::CopyToVolume | ChangeKind::WritePatch => {
+        ChangeKind::CopyToVolume => {
             if let Some(to) = &new_path {
                 let temp = temp_copy_path(to);
                 if fs.metadata(&temp).is_ok() {
@@ -925,9 +978,7 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
                         let source = hash_file(fs, from)?;
                         let copy = hash_file(fs, to)?;
                         if source == copy {
-                            if kind == ChangeKind::CopyToVolume {
-                                file_change(|| fs.remove_file(from))?;
-                            }
+                            file_change(|| fs.remove_file(from))?;
                             return Ok(Recover::Done(done_from_path(
                                 fs,
                                 change.id,
@@ -941,9 +992,7 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
                 }
                 (Some(_), None) => Ok(Recover::Retry),
                 (None, Some(_)) => {
-                    if kind == ChangeKind::CopyToVolume
-                        && let (Some(to), Some(expected)) = (&new_path, change.old_sha256.as_ref())
-                    {
+                    if let (Some(to), Some(expected)) = (&new_path, change.old_sha256.as_ref()) {
                         let copy = hash_file(fs, to)?;
                         if copy.as_slice() != expected.as_slice() {
                             return Ok(Recover::Attention);
@@ -960,6 +1009,94 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
                 _ => Ok(Recover::Attention),
             }
         }
+        ChangeKind::WritePatch => {
+            if let Some(to) = &new_path {
+                crate::patch::discard_partial_patch(fs, to);
+            }
+            let keeper = change
+                .keeper_path
+                .as_deref()
+                .map(stored_to_path)
+                .transpose()?;
+            match (&old_meta, &new_meta, &new_path, &keeper) {
+                (Some(_), Some(_), Some(to), Some(keeper))
+                    if crate::patch::patch_restores(
+                        fs,
+                        to,
+                        keeper,
+                        change.old_sha256.as_deref(),
+                    )? =>
+                {
+                    Ok(Recover::Done(done_from_path(
+                        fs,
+                        change.id,
+                        Some(to),
+                        None,
+                        UndoState::CanUndo,
+                    )?))
+                }
+                (Some(_), None, _, _) => Ok(Recover::Retry),
+                (None, Some(_), Some(to), Some(keeper))
+                    if crate::patch::patch_restores(
+                        fs,
+                        to,
+                        keeper,
+                        change.old_sha256.as_deref(),
+                    )? =>
+                {
+                    Ok(Recover::Done(done_from_path(
+                        fs,
+                        change.id,
+                        Some(to),
+                        None,
+                        UndoState::CanUndo,
+                    )?))
+                }
+                _ => Ok(Recover::Attention),
+            }
+        }
+        ChangeKind::RestorePatch => match (&old_meta, &new_meta) {
+            (Some(_), Some(_)) => {
+                if let Some(original) = &new_path {
+                    let hash = hash_file(fs, original)?;
+                    if change
+                        .new_sha256
+                        .as_ref()
+                        .is_none_or(|expected| hash.as_slice() == expected.as_slice())
+                    {
+                        return Ok(Recover::Done(done_from_path(
+                            fs,
+                            change.id,
+                            Some(original),
+                            None,
+                            UndoState::CanUndo,
+                        )?));
+                    }
+                }
+                Ok(Recover::Attention)
+            }
+            (Some(_), None) => Ok(Recover::Retry),
+            (None, Some(_)) => {
+                if let Some(original) = &new_path {
+                    let hash = hash_file(fs, original)?;
+                    if change
+                        .new_sha256
+                        .as_ref()
+                        .is_none_or(|expected| hash.as_slice() == expected.as_slice())
+                    {
+                        return Ok(Recover::Done(done_from_path(
+                            fs,
+                            change.id,
+                            Some(original),
+                            None,
+                            UndoState::CanUndo,
+                        )?));
+                    }
+                }
+                Ok(Recover::Attention)
+            }
+            _ => Ok(Recover::Attention),
+        },
         ChangeKind::MoveToTrash => {
             if old_meta.is_some() {
                 Ok(Recover::Retry)
@@ -1096,6 +1233,13 @@ fn undo_ready(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, Engi
             }
             Ok(false)
         }
+        Some(ChangeKind::RestorePatch) => {
+            let Some(bytes) = change.old_path.as_deref() else {
+                return Ok(false);
+            };
+            let path = stored_to_path(bytes)?;
+            Ok(fs.metadata(&path).is_ok())
+        }
         Some(ChangeKind::RestoreCopy) => {
             let Some(bytes) = change.old_path.as_deref() else {
                 return Ok(false);
@@ -1178,7 +1322,11 @@ fn still_matches(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, E
     Ok(true)
 }
 
-fn keeper_ok(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, EngineError> {
+fn keeper_ok(
+    store: &Store,
+    fs: &dyn FileSystem,
+    change: &PlanFileChange,
+) -> Result<bool, EngineError> {
     let Some(bytes) = change.keeper_path.as_deref() else {
         return Ok(true);
     };
@@ -1203,7 +1351,7 @@ fn keeper_ok(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, Engin
         let keeper_hash = hash_file(fs, &keeper)?;
         let old_hash = hash_file(fs, &old_path)?;
         if keeper_hash != old_hash {
-            return Ok(false);
+            return crate::patch::patch_covers_original(store, fs, &old_path, &keeper, &old_hash);
         }
     }
     Ok(true)

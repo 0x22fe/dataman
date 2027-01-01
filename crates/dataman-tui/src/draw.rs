@@ -96,8 +96,13 @@ fn body_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
         )));
     }
     if let Some(error) = &app.snapshot.error {
+        let text = if error.contains("can't be restored") {
+            app.locale.text("patch-clone-warning-plain")
+        } else {
+            error.clone()
+        };
         lines.push(Line::from(Span::styled(
-            clip(&format!("! {}", escape_display(error)), width),
+            clip(&format!("! {}", escape_display(&text)), width),
             theme.error,
         )));
     }

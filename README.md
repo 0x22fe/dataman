@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find`, `history`, `history undo`, `deduplicate` and `plan` commands, the plan engine, and the TUI shell. Organize and the other later commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find`, `history`, `history undo`, `deduplicate`, `patch` and `plan` commands, the plan engine, and the TUI shell. Organize and the other later commands land in later pull requests.
 
 ## Install
 
@@ -74,7 +74,17 @@ dataman plan approve ID
 dataman plan commit ID
 ```
 
-`deduplicate` finds byte-identical files and saves a plan. Hard links to one file are not duplicates. Symlinks are never followed. Online-only cloud files stay metadata only. Empty files are listed separately. Disk files stay unchanged until you approve and commit the plan. `--near` also finds near-duplicates of images, audio, text and documents, and shows a preview. Near-duplicate copies are kept until patches land. `--remove trash|delete` chooses how extra copies leave. `--use-existing-catalog` skips the refresh.
+`deduplicate` finds byte-identical files and saves a plan. Hard links to one file are not duplicates. Symlinks are never followed. Online-only cloud files stay metadata only. Empty files are listed separately. Disk files stay unchanged until you approve and commit the plan. `--near` also finds near-duplicates of images, audio, text and documents, and shows a preview. Near-identical text or documents are patched when the patch saves at least 50% and at least 4 KB. Similar photos and audio stay listed; a patch is offered when it saves enough. `--remove trash|delete` chooses how extra copies leave. `--use-existing-catalog` skips the refresh.
+
+```text
+dataman patch create edit.txt keep.txt
+dataman plan approve ID
+dataman plan commit ID
+dataman patch verify
+dataman patch restore edit.txt.patch
+```
+
+A patch restores the original bytes exactly. The command builds the patch first and shows the real saving. Where the filesystem cannot clone the kept file, dataman warns: "If you edit or delete the kept file, this one can't be restored." Sensitive files are never suggested for patching. `patch create` and `patch restore` only save a plan.
 
 Build without HEIC:
 
