@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(windows)]
+use dataman_platform::list_processes;
 use dataman_platform::{
     DataFolderExclusion, Fault, FaultFs, FaultKind, FileKind, FileReader, FileSystem, FsOp, RealFs,
     RecordedPath, compare_recorded_change, observe_path, path_is_network, pid_is_alive, wait_until,
@@ -352,4 +354,25 @@ fn pid_is_alive_tracks_this_process_and_a_finished_child() {
     let pid = child.id();
     child.wait().unwrap();
     assert!(!pid_is_alive(pid));
+}
+
+#[cfg(windows)]
+#[test]
+fn list_processes_includes_this_process_and_a_live_child() {
+    let current = std::process::id();
+    let mut child = std::process::Command::new("cmd")
+        .args(["/C", "ping", "-n", "6", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let child_pid = child.id();
+    let rows = list_processes();
+    let self_row = rows.iter().find(|row| row.pid == current).unwrap();
+    let child_row = rows.iter().find(|row| row.pid == child_pid).unwrap();
+    assert_eq!(child_row.ppid, current);
+    assert_ne!(self_row.start, 0);
+    assert_ne!(child_row.start, 0);
+    let _ = child.kill();
+    child.wait().unwrap();
 }

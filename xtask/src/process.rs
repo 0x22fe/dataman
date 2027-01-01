@@ -528,101 +528,21 @@ fn fnv(text: &str) -> u64 {
 
 #[cfg(windows)]
 fn windows_process_snapshot() -> Vec<ProcInfo> {
-    use std::fs::File;
-    use std::os::windows::process::CommandExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    // A piped PowerShell can leave conhost holding the pipe after PowerShell
-    // exits, and `Command::output` then waits forever. Write the snapshot to a
-    // file and bound the wait so a stuck scan cannot stall capture.
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "dataman-xtask-procs-{}-{seq}.txt",
-        std::process::id()
-    ));
-    let Ok(file) = File::create(&path) else {
-        return Vec::new();
-    };
-    let program = windows_scan_program();
-    let mut command = Command::new(program);
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "$ProgressPreference='SilentlyContinue'; Get-CimInstance -ClassName Win32_Process | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }) }",
-        ])
-        .stdin(Stdio::null())
-        .stdout(file)
-        .stderr(Stdio::null());
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut flags = CREATE_NEW_PROCESS_GROUP;
-    // Windows PowerShell 5.1 exits when SetConsoleTitle fails with no console.
-    // That failure can break the GitHub Actions `pwsh` step. `pwsh` ignores it,
-    // so the scan can run with CREATE_NO_WINDOW. A `powershell` fallback keeps
-    // a console so the same title update can succeed.
-    if program == "pwsh" {
-        flags |= CREATE_NO_WINDOW;
-    }
-    command.creation_flags(flags);
-    let Ok(mut child) = command.spawn() else {
-        let _ = std::fs::remove_file(&path);
-        return Vec::new();
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => break,
-        }
-    }
-    let bytes = std::fs::read(&path).unwrap_or_default();
-    let _ = std::fs::remove_file(&path);
-    decode_windows_stdout(&bytes)
-        .lines()
-        .filter_map(parse_windows_process_line)
+    // Do not start PowerShell or pwsh here. The hook self-test runs in the
+    // GitHub Actions pwsh step, and a child console host can close that pipe.
+    dataman_platform::list_processes()
+        .into_iter()
+        .map(|proc| ProcInfo {
+            pid: proc.pid,
+            ppid: proc.ppid,
+            pgid: proc.pid,
+            start: proc.start,
+        })
         .collect()
 }
 
-/// Program used for the Windows process scan.
-///
-/// GitHub Actions runs `verify-hook` in `pwsh`. Windows PowerShell 5.1 treats
-/// "No process is on the other end of the pipe" while setting the console title
-/// as a terminating error, and that can stop the step before the first hook.
-/// `pwsh` ignores the failed title update. Use `powershell` only when `pwsh` is
-/// not on `PATH`.
-#[cfg(windows)]
-fn windows_scan_program() -> &'static str {
-    static PROGRAM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    PROGRAM.get_or_init(|| {
-        if program_on_path("pwsh") {
-            "pwsh"
-        } else {
-            "powershell"
-        }
-    })
-}
-
-/// True when `name` or `name.exe` is a file on `PATH`.
-#[cfg(windows)]
-fn program_on_path(name: &str) -> bool {
-    let Some(paths) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&paths)
-        .any(|dir| dir.join(format!("{name}.exe")).is_file() || dir.join(name).is_file())
-}
-
 /// Decode PowerShell or WMIC stdout, including UTF-16 LE.
-#[cfg(any(test, windows))]
+#[cfg(test)]
 fn decode_windows_stdout(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe {
         let units: Vec<u16> = bytes[2..]
@@ -653,7 +573,7 @@ fn decode_windows_stdout(bytes: &[u8]) -> String {
 }
 
 /// Parse one `pid ppid start` line from the Windows process snapshot.
-#[cfg(any(test, windows))]
+#[cfg(test)]
 fn parse_windows_process_line(line: &str) -> Option<ProcInfo> {
     let mut parts = line.split_whitespace();
     let pid = parts.next()?.parse().ok()?;

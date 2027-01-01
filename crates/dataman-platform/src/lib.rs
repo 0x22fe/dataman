@@ -70,6 +70,20 @@ pub fn abort_process() -> ! {
     }
 }
 
+/// One live process: id, parent id, and start identity.
+#[cfg(windows)]
+pub use sys::windows::ProcessEntry;
+
+/// List live processes.
+///
+/// Windows reads the table with Toolhelp, so the hook self-test does not start
+/// PowerShell.
+#[cfg(windows)]
+#[must_use]
+pub fn list_processes() -> Vec<ProcessEntry> {
+    sys::windows::list_processes()
+}
+
 /// True when `pid` still names a live process.
 #[must_use]
 pub fn pid_is_alive(pid: u32) -> bool {

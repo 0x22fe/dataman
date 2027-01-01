@@ -3472,6 +3472,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dataman-platform",
  "fluent-syntax",
  "serde",
  "serde_json",
