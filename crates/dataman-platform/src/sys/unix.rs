@@ -25,6 +25,34 @@ pub fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// Kill this process at once. Drop does not run, and a piped core handler
+/// such as `systemd-coredump` does not hold the process open.
+#[cfg(target_os = "linux")]
+pub fn abort_process() -> ! {
+    disable_core_dump();
+    std::process::abort();
+}
+
+/// Stop this process from handing a core dump to the kernel's pipe handler.
+///
+/// A pipe handler still runs when the core size limit is 0, and the crashing
+/// process waits until that handler exits. Clearing the dumpable flag skips
+/// the handler, so a crash-test abort ends immediately.
+#[cfg(target_os = "linux")]
+pub fn disable_core_dump() {
+    // SAFETY: prctl with PR_SET_DUMPABLE only changes this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+}
+
+/// True when this process will not hand a core dump to a pipe handler.
+#[cfg(all(test, target_os = "linux"))]
+pub fn core_dump_disabled() -> bool {
+    // SAFETY: prctl with PR_GET_DUMPABLE only reads this process.
+    unsafe { libc::prctl(libc::PR_GET_DUMPABLE) == 0 }
+}
+
 /// Prepare the process so reading a dataless cloud file fails instead of downloading.
 pub fn prepare_cloud_policy() {
     #[cfg(target_os = "macos")]
