@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{CString, OsStr};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -610,17 +610,28 @@ pub fn clone_file(from: &Path, to: &Path) -> Result<(), PlatformError> {
         // destination that we already refused.
         let rc = unsafe { libc::clonefile(src.as_ptr(), dst.as_ptr(), 0) };
         if rc == 0 {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(PlatformError::io(from, io::Error::last_os_error()))
         }
-        return Err(PlatformError::io(from, io::Error::last_os_error()));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         linux_ficlone(from, to)
     }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        Err(PlatformError::io(
+            from,
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this filesystem cannot clone files",
+            ),
+        ))
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn linux_ficlone(from: &Path, to: &Path) -> Result<(), PlatformError> {
     use std::os::unix::io::AsRawFd;
     let source = File::open(from).map_err(|source_err| PlatformError::io(from, source_err))?;
@@ -637,9 +648,9 @@ fn linux_ficlone(from: &Path, to: &Path) -> Result<(), PlatformError> {
                 PlatformError::io(to, source_err)
             }
         })?;
-    const FICLONE: libc::c_ulong = 0x4004_9409;
+    // libc::FICLONE is libc::Ioctl: c_ulong on Linux gnu, c_int on Linux musl.
     // SAFETY: both descriptors are open files; FICLONE clones extents.
-    let rc = unsafe { libc::ioctl(dest.as_raw_fd(), FICLONE, source.as_raw_fd()) };
+    let rc = unsafe { libc::ioctl(dest.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) };
     if rc == 0 {
         dest.sync_all()
             .map_err(|source_err| PlatformError::io(to, source_err))?;
