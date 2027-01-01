@@ -2,14 +2,16 @@
 
 use dataman_locale::Locale;
 
-use crate::backend::{UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiSnapshot, UiStuckChoice};
+use crate::backend::{
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDedupeRequest, UiSnapshot, UiStuckChoice,
+};
 
 /// Home menu entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeItem {
     /// Catalog wizard.
     Catalog,
-    /// Deduplicate, not built yet.
+    /// Deduplicate wizard.
     Deduplicate,
     /// Organize, not built yet.
     Organize,
@@ -41,7 +43,7 @@ impl HomeItem {
     /// True when this entry is not built yet.
     #[must_use]
     pub const fn unavailable(self) -> bool {
-        matches!(self, Self::Deduplicate | Self::Organize | Self::Consolidate)
+        matches!(self, Self::Organize | Self::Consolidate)
     }
 }
 
@@ -106,6 +108,45 @@ impl WizardStep {
     }
 }
 
+/// Deduplicate wizard steps. Near-duplicates land in PR 13.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DedupeStep {
+    /// Folders.
+    Folders,
+    /// Exact copies only.
+    Mode,
+    /// MIME types.
+    Types,
+    /// Trash or delete.
+    Removal,
+    /// Summary.
+    Summary,
+}
+
+impl DedupeStep {
+    /// Next step.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Folders => Self::Mode,
+            Self::Mode => Self::Types,
+            Self::Types => Self::Removal,
+            Self::Removal | Self::Summary => Self::Summary,
+        }
+    }
+
+    /// Previous step.
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Folders | Self::Mode => Self::Folders,
+            Self::Types => Self::Mode,
+            Self::Removal => Self::Types,
+            Self::Summary => Self::Removal,
+        }
+    }
+}
+
 /// Screen currently shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -117,6 +158,10 @@ pub enum Screen {
     Unavailable,
     /// Catalog wizard.
     Wizard,
+    /// Deduplicate wizard.
+    DedupeWizard,
+    /// Deduplicate review.
+    DedupeReview,
     /// Catalog progress.
     Progress,
     /// Stats.
@@ -146,6 +191,30 @@ pub struct WizardAnswers {
     pub include_application: bool,
 }
 
+/// Deduplicate wizard answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DedupeAnswers {
+    /// Folder text.
+    pub folder: String,
+    /// MIME types text.
+    pub types: String,
+    /// trash or delete.
+    pub removal: String,
+    /// Allow application files.
+    pub allow_application: bool,
+}
+
+impl Default for DedupeAnswers {
+    fn default() -> Self {
+        Self {
+            folder: ".".to_string(),
+            types: String::new(),
+            removal: "trash".to_string(),
+            allow_application: false,
+        }
+    }
+}
+
 impl Default for WizardAnswers {
     fn default() -> Self {
         Self {
@@ -171,6 +240,12 @@ pub struct App {
     pub wizard_step: WizardStep,
     /// Wizard answers.
     pub wizard: WizardAnswers,
+    /// Deduplicate wizard step.
+    pub dedupe_step: DedupeStep,
+    /// Deduplicate answers.
+    pub dedupe: DedupeAnswers,
+    /// Review cursor.
+    pub dedupe_index: usize,
     /// Device list cursor.
     pub device_index: usize,
     /// History cursor.
@@ -201,6 +276,9 @@ impl App {
             home_index: 0,
             wizard_step: WizardStep::Folders,
             wizard: WizardAnswers::default(),
+            dedupe_step: DedupeStep::Folders,
+            dedupe: DedupeAnswers::default(),
+            dedupe_index: 0,
             device_index: 0,
             history_index: 0,
             history_open: false,
@@ -234,6 +312,12 @@ impl App {
         {
             self.status = self.locale.text("tui-catalog-done");
         }
+        if self.screen == Screen::DedupeWizard
+            && !self.snapshot.busy
+            && self.snapshot.dedupe.is_some()
+        {
+            self.screen = Screen::DedupeReview;
+        }
     }
 
     /// Handle a key name such as `down`, `enter`, `esc`, `?`.
@@ -262,6 +346,8 @@ impl App {
                 }
             }
             Screen::Wizard => self.on_wizard(key, backend),
+            Screen::DedupeWizard => self.on_dedupe_wizard(key, backend),
+            Screen::DedupeReview => self.on_dedupe_review(key, backend),
             Screen::Progress => self.on_progress(key, backend),
             Screen::Stats | Screen::History | Screen::Plan => {
                 if self.screen == Screen::History {
@@ -349,7 +435,11 @@ impl App {
                     self.screen = Screen::Plan;
                     self.send(backend, UiCommand::LoadPlans);
                 }
-                HomeItem::Deduplicate | HomeItem::Organize | HomeItem::Consolidate => {
+                HomeItem::Deduplicate => {
+                    self.screen = Screen::DedupeWizard;
+                    self.dedupe_step = DedupeStep::Folders;
+                }
+                HomeItem::Organize | HomeItem::Consolidate => {
                     self.screen = Screen::Unavailable;
                 }
             }
@@ -466,6 +556,115 @@ impl App {
                 if key == "enter" {
                     self.start_catalog(backend, false);
                 }
+            }
+        }
+    }
+
+    fn on_dedupe_wizard(&mut self, key: &str, backend: &dyn UiBackend) {
+        if key == "esc" {
+            if self.dedupe_step == DedupeStep::Folders {
+                self.screen = Screen::Home;
+            } else {
+                self.dedupe_step = self.dedupe_step.prev();
+            }
+            return;
+        }
+        match self.dedupe_step {
+            DedupeStep::Folders => {
+                if key == "backspace" {
+                    self.dedupe.folder.pop();
+                } else if key == "enter" {
+                    self.dedupe_step = self.dedupe_step.next();
+                } else if key.len() == 1 {
+                    self.dedupe.folder.push_str(key);
+                }
+            }
+            DedupeStep::Mode => {
+                if key == "enter" {
+                    self.dedupe_step = self.dedupe_step.next();
+                }
+            }
+            DedupeStep::Types => {
+                if key == "backspace" {
+                    self.dedupe.types.pop();
+                } else if key == "enter" {
+                    self.dedupe_step = self.dedupe_step.next();
+                } else if key.len() == 1 {
+                    self.dedupe.types.push_str(key);
+                }
+            }
+            DedupeStep::Removal => {
+                if key == "space" {
+                    self.dedupe.removal = if self.dedupe.removal == "trash" {
+                        "delete".to_string()
+                    } else {
+                        "trash".to_string()
+                    };
+                } else if key == "a" {
+                    self.dedupe.allow_application = !self.dedupe.allow_application;
+                } else if key == "enter" {
+                    self.dedupe_step = self.dedupe_step.next();
+                }
+            }
+            DedupeStep::Summary => {
+                if key == "enter" {
+                    let types = self
+                        .dedupe
+                        .types
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    self.send(
+                        backend,
+                        UiCommand::StartDedupe(UiDedupeRequest {
+                            roots: vec![self.dedupe.folder.clone()],
+                            types,
+                            removal: self.dedupe.removal.clone(),
+                            allow_application: self.dedupe.allow_application,
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    fn on_dedupe_review(&mut self, key: &str, backend: &dyn UiBackend) {
+        if key == "esc" {
+            self.screen = Screen::Home;
+            return;
+        }
+        if key == "down" {
+            self.dedupe_index = self.dedupe_index.saturating_add(1);
+        } else if key == "up" {
+            self.dedupe_index = self.dedupe_index.saturating_sub(1);
+        } else if key == "a" || key == "enter" {
+            if let Some(plan) = self.snapshot.dedupe.as_ref() {
+                self.send(
+                    backend,
+                    UiCommand::ApprovePlan {
+                        id: plan.id.clone(),
+                    },
+                );
+            }
+        } else if key == "c" {
+            if let Some(plan) = self.snapshot.plan.as_ref() {
+                self.send(
+                    backend,
+                    UiCommand::CommitPlan {
+                        id: plan.id.clone(),
+                        digest: plan.digest.clone(),
+                    },
+                );
+            } else if let Some(dedupe) = self.snapshot.dedupe.as_ref() {
+                self.send(
+                    backend,
+                    UiCommand::CommitPlan {
+                        id: dedupe.id.clone(),
+                        digest: dedupe.digest.clone(),
+                    },
+                );
             }
         }
     }

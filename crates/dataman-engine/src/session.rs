@@ -13,7 +13,9 @@ use dataman_store::Store;
 use dataman_worker::StuckChoice;
 
 use crate::catalog::{CatalogReport, CatalogRequest, run_catalog_with_control};
+use crate::commit::{CommitControl, CommitRequest, commit_plan};
 use crate::control::{CatalogControl, CatalogProgress};
+use crate::dedupe::{DedupePlanReport, DedupeRequest, create_dedupe_plan};
 use crate::devices::{DeviceReport, list_devices};
 use crate::error::EngineError;
 use crate::history::{
@@ -49,6 +51,15 @@ pub enum SessionCommand {
     ClearWizard,
     /// Start a catalog run.
     StartCatalog(CatalogRequest),
+    /// Build an exact-dedupe plan.
+    StartDedupe(DedupeRequest),
+    /// Commit an approved plan.
+    CommitPlan {
+        /// Plan id.
+        id: String,
+        /// Digest of the approved plan.
+        digest: String,
+    },
     /// Pause the current catalog.
     Pause,
     /// Resume a paused catalog.
@@ -115,6 +126,8 @@ pub struct SessionSnapshot {
     pub plans: Option<PlanListReport>,
     /// Last plan detail.
     pub plan: Option<PlanShowReport>,
+    /// Last exact-dedupe plan.
+    pub dedupe: Option<DedupePlanReport>,
     /// Last error text.
     pub error: Option<String>,
     /// True while a command is running.
@@ -308,6 +321,47 @@ fn session_loop(
                     .journal()
                     .clear_wizard(dataman_model::OperationCommand::Catalog.code());
             }
+            SessionCommand::StartDedupe(request) => {
+                set_busy(&shared, true);
+                match create_dedupe_plan(&store, Arc::clone(&fs), request) {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.dedupe = Some(report);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::CommitPlan { id, digest } => {
+                set_busy(&shared, true);
+                match commit_plan(
+                    &store,
+                    Arc::clone(&fs),
+                    CommitRequest {
+                        id: Some(id.clone()),
+                        approve_digest: Some(digest),
+                        no_watch: false,
+                        resume: false,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                    &CommitControl::new(),
+                ) {
+                    Ok(_) => {
+                        load_plan_detail(&store, &shared, &app_version, &id);
+                        update(&shared, |snapshot| {
+                            if let Some(dedupe) = snapshot.dedupe.as_mut()
+                                && dedupe.plan.id == id
+                            {
+                                dedupe.plan.approved = true;
+                                dedupe.plan.state = "committed".to_string();
+                            }
+                        });
+                    }
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
             SessionCommand::StartCatalog(request) => {
                 let control = CatalogControl::new(dataman_analyze::CancelToken::new());
                 if let Ok(mut slot) = shared.control.lock() {
@@ -460,6 +514,13 @@ fn session_loop(
                 ) {
                     Ok(_) => {
                         load_plan_detail(&store, &shared, &app_version, &id);
+                        update(&shared, |snapshot| {
+                            if let Some(dedupe) = snapshot.dedupe.as_mut()
+                                && dedupe.plan.id == id
+                            {
+                                dedupe.plan.approved = true;
+                            }
+                        });
                     }
                     Err(error) => set_error(&shared, error),
                 }

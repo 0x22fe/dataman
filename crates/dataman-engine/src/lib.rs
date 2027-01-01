@@ -1,4 +1,4 @@
-//! Engine for catalog, devices, stats, find, history and later file-changing commands.
+//! Engine for catalog, devices, stats, find, history, plans, undo and exact dedupe.
 //!
 //! Front ends call this crate. They do not open databases or touch user files.
 //! Cataloging lists names and metadata first, then reads each file once.
@@ -12,6 +12,7 @@ mod catalog;
 mod classify;
 mod commit;
 mod control;
+mod dedupe;
 mod devices;
 mod error;
 mod find;
@@ -25,9 +26,15 @@ mod size;
 mod stats;
 mod undo;
 
-pub use catalog::{CatalogReport, CatalogRequest, run_catalog, run_catalog_with_control};
+pub use catalog::{
+    CatalogReport, CatalogRequest, FLAG_ONLINE_ONLY, run_catalog, run_catalog_with_control,
+};
 pub use commit::{CommitControl, CommitReport, CommitRequest, CrashWhen, commit_plan, resume_plan};
 pub use control::{CatalogControl, CatalogProgress, CatalogStage, StuckPromptView};
+pub use dedupe::{
+    DedupeName, DedupePlanReport, DedupeRemoval, DedupeRequest, DedupeSet, create_dedupe_plan,
+    default_removal,
+};
 pub use devices::{DeviceReport, list_devices};
 pub use error::EngineError;
 pub use find::{FindMatch, FindReport, FindRequest, parse_larger, run_find};

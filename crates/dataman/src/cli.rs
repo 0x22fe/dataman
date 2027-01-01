@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dataman_engine::{
-    CancelToken, CatalogRequest, ClashChoice, CommitControl, CommitRequest, EngineError,
-    FindRequest, HistoryListRequest, HistoryShowRequest, PlanEditRequest, PlanListRequest,
-    PlanShowRequest, StatsBy, StatsRequest, UndoRequest, abandon_plan, approve_plan, commit_plan,
-    create_undo_plan, edit_plan, list_devices, list_history, list_plans, parse_larger, parse_since,
-    pause_plan, reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history,
-    show_plan,
+    CancelToken, CatalogRequest, ClashChoice, CommitControl, CommitRequest, DedupeRemoval,
+    DedupeRequest, EngineError, FindRequest, HistoryListRequest, HistoryShowRequest,
+    PlanEditRequest, PlanListRequest, PlanShowRequest, StatsBy, StatsRequest, UndoRequest,
+    abandon_plan, approve_plan, commit_plan, create_dedupe_plan, create_undo_plan, default_removal,
+    edit_plan, list_devices, list_history, list_plans, parse_larger, parse_since, pause_plan,
+    reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history, show_plan,
 };
 use dataman_locale::{LanguageChoice, Locale, is_yes, resolve_language};
 use dataman_model::ApprovalChannel;
@@ -31,8 +31,8 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
                   With no command it opens the TUI. This build catalogs files, lists devices,
-                  shows stats, finds files, lists history, undoes a saved operation
-                  and commits saved plans. The MCP server lands later."
+                  shows stats, finds files, lists history, undoes a saved operation,
+                  builds exact-dedupe plans and commits saved plans. The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -88,6 +88,32 @@ pub enum Command {
         #[arg(long, default_value_t = 10)]
         top: usize,
     },
+    /// Find exact copies and save a plan. Disk files stay unchanged until commit.
+    Deduplicate {
+        /// Folders to search. Defaults to the current directory.
+        paths: Vec<PathBuf>,
+        /// Near-duplicates. Not available yet.
+        #[arg(long)]
+        near: bool,
+        /// MIME types or prefixes, comma-separated, such as image,text.
+        #[arg(long)]
+        types: Option<String>,
+        /// How to remove extra copies: trash or delete.
+        #[arg(long, value_enum)]
+        remove: Option<RemoveArg>,
+        /// Use the existing catalog and skip the refresh.
+        #[arg(long)]
+        use_existing_catalog: bool,
+        /// Allow application files.
+        #[arg(long)]
+        allow_application: bool,
+        /// Remove every copy. Needs `--confirm-delete-all`.
+        #[arg(long)]
+        delete_all: bool,
+        /// Confirm that every copy may be removed.
+        #[arg(long)]
+        confirm_delete_all: bool,
+    },
     /// Find cataloged files.
     Find {
         /// Name or path fragment. Empty matches every file.
@@ -126,6 +152,15 @@ pub enum Command {
         #[command(subcommand)]
         action: PlanCommand,
     },
+}
+
+/// Removal method for extra copies.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum RemoveArg {
+    /// Move extra copies to the trash.
+    Trash,
+    /// Delete extra copies permanently.
+    Delete,
 }
 
 /// Clash handling for `history undo`.
@@ -574,6 +609,66 @@ impl Cli {
                             print_json(&report);
                         } else {
                             print_stats(&locale, &report);
+                        }
+                        Ok(CliOutcome { code: 0 })
+                    }
+                    Err(error) => {
+                        eprintln!("{}", locale_error(&locale, &error));
+                        Ok(CliOutcome {
+                            code: error.exit_code(),
+                        })
+                    }
+                }
+            }
+            Some(Command::Deduplicate {
+                paths,
+                near,
+                types,
+                remove,
+                use_existing_catalog,
+                allow_application,
+                delete_all,
+                confirm_delete_all,
+            }) => {
+                let Some(store) = store.as_ref() else {
+                    return Ok(CliOutcome { code: 1 });
+                };
+                progress(&locale, self.json, "dedupe-progress");
+                let removal = match remove {
+                    Some(RemoveArg::Trash) => DedupeRemoval::Trash,
+                    Some(RemoveArg::Delete) => DedupeRemoval::Delete,
+                    None => default_removal(store),
+                };
+                let types = types
+                    .as_deref()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect();
+                match create_dedupe_plan(
+                    store,
+                    Arc::new(process_fs()),
+                    DedupeRequest {
+                        paths: paths.clone(),
+                        near: *near,
+                        types,
+                        removal,
+                        use_existing_catalog: *use_existing_catalog,
+                        allow_application: *allow_application,
+                        delete_all: *delete_all,
+                        confirm_delete_all: *confirm_delete_all,
+                        watch_folders: !self.no_watch,
+                        source: OperationSource::Cli,
+                        app_version: env!("CARGO_PKG_VERSION").to_string(),
+                    },
+                ) {
+                    Ok(report) => {
+                        if self.json {
+                            print_json(&report);
+                        } else {
+                            print_dedupe_plan(&locale, &report);
                         }
                         Ok(CliOutcome { code: 0 })
                     }
@@ -1141,6 +1236,8 @@ fn locale_error(locale: &Locale, error: &EngineError) -> String {
             locale.text_args("error-nothing-to-undo", &[("id", id.to_string())])
         }
         EngineError::PruneUnavailable => locale.text("error-prune-unavailable"),
+        EngineError::NearUnavailable => locale.text("error-near-unavailable"),
+        EngineError::DeleteAllNeedsConfirm => locale.text("error-delete-all-confirm"),
         EngineError::HistoryMissing { id } => {
             locale.text_args("error-history-missing", &[("id", id.to_string())])
         }
@@ -1386,6 +1483,68 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
             )
         );
     }
+}
+
+fn print_dedupe_plan(locale: &Locale, report: &dataman_engine::DedupePlanReport) {
+    println!(
+        "{}",
+        locale.text_args(
+            "dedupe-plan",
+            &[
+                ("id", report.plan.id.clone()),
+                ("digest", report.plan.digest.clone()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "dedupe-totals",
+            &[
+                ("sets", report.sets.len().to_string()),
+                ("removals", report.removals.to_string()),
+                ("bytes", report.bytes_freed.to_string()),
+            ]
+        )
+    );
+    for set in &report.sets {
+        println!(
+            "{}",
+            locale.text_args(
+                "dedupe-set",
+                &[
+                    ("title", set.title.clone()),
+                    ("copies", set.copies.to_string()),
+                    ("bytes", set.size.to_string()),
+                    ("reason", locale.text(&set.reason)),
+                ]
+            )
+        );
+        for name in &set.names {
+            let action = if name.keep {
+                locale.text("dedupe-keep")
+            } else {
+                locale.text("dedupe-remove")
+            };
+            println!(
+                "{}",
+                locale.text_args(
+                    "dedupe-name",
+                    &[("action", action), ("path", name.path.clone())]
+                )
+            );
+        }
+    }
+    if !report.empty_files.is_empty() {
+        println!(
+            "{}",
+            locale.text_args(
+                "dedupe-empty",
+                &[("count", report.empty_files.len().to_string())]
+            )
+        );
+    }
+    println!("{}", locale.text("dedupe-approve-hint"));
 }
 
 fn print_undo_plan(locale: &Locale, report: &dataman_engine::UndoPlanReport) {

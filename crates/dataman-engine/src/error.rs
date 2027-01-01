@@ -80,6 +80,12 @@ pub enum EngineError {
     /// History prune is not in this revision.
     #[error("history prune is not available yet")]
     PruneUnavailable,
+    /// Near-duplicate search is not in this revision.
+    #[error("near-duplicate search is not available yet")]
+    NearUnavailable,
+    /// Delete-all needs a typed confirmation.
+    #[error("delete all copies needs confirmation")]
+    DeleteAllNeedsConfirm,
     /// Another commit is already running.
     #[error("another commit is already running")]
     CommitBusy,
@@ -144,7 +150,10 @@ impl EngineError {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Interrupted | Self::Paused => 130,
-            Self::BadSize { .. } | Self::BadDate { .. } | Self::BadCommand { .. } => 2,
+            Self::BadSize { .. }
+            | Self::BadDate { .. }
+            | Self::BadCommand { .. }
+            | Self::DeleteAllNeedsConfirm => 2,
             Self::NeedsApproval { .. } | Self::DigestMismatch => 5,
             Self::NeedsAttention { .. } => 4,
             _ => 1,
