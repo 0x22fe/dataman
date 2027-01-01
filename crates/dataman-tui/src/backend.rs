@@ -35,6 +35,23 @@ pub struct UiDedupeRequest {
     pub near: bool,
 }
 
+/// Organize wizard answers sent to the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiOrganizeRequest {
+    /// Folders to organize.
+    pub roots: Vec<String>,
+    /// Scheme name.
+    pub scheme: String,
+    /// Destination folder. Empty means the first selected folder.
+    pub into: String,
+    /// Clash style name.
+    pub clash: String,
+    /// Allow copy across volumes.
+    pub allow_cross_volume: bool,
+    /// Language for built-in folder names.
+    pub language: String,
+}
+
 /// Catalog wizard answers sent to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiCatalogRequest {
@@ -74,6 +91,8 @@ pub enum UiCommand {
     StartCatalog(UiCatalogRequest),
     /// Build an exact-dedupe plan.
     StartDedupe(UiDedupeRequest),
+    /// Build an organize plan.
+    StartOrganize(UiOrganizeRequest),
     /// Build a patch plan for one near-duplicate.
     StartPatch {
         /// File that will be replaced by a patch.
@@ -347,6 +366,38 @@ pub struct UiSnapshot {
     pub plan: Option<UiPlanShow>,
     /// Last exact-dedupe plan.
     pub dedupe: Option<UiDedupePlan>,
+    /// Last organize plan.
+    pub organize: Option<UiOrganizePlan>,
+}
+
+/// One planned organize move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiOrganizeMove {
+    /// Current path.
+    pub from: String,
+    /// Destination path.
+    pub to: String,
+    /// True when the name changed for a clash.
+    pub renamed: bool,
+}
+
+/// Organize plan snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiOrganizePlan {
+    /// Plan id.
+    pub id: String,
+    /// Digest.
+    pub digest: String,
+    /// Approved.
+    pub approved: bool,
+    /// Moves.
+    pub moves: Vec<UiOrganizeMove>,
+    /// Files left in place.
+    pub left: Vec<String>,
+    /// Project units.
+    pub units: Vec<String>,
+    /// Warnings.
+    pub warnings: Vec<String>,
 }
 
 /// One plan in the TUI list.

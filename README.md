@@ -8,7 +8,7 @@ dataman catalogs files, finds duplicates and reorganizes folders. It will run as
 
 Nothing on your disk changes until you approve a saved plan. Each change is recorded before it happens, so a crash can be resumed and most changes can be undone.
 
-This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find`, `history`, `history undo`, `deduplicate`, `patch` and `plan` commands, the plan engine, and the TUI shell. Organize and the other later commands land in later pull requests.
+This repository currently contains the project foundation, core types, exact path handling, the OS data folder, versioned JSON config, compressed logs, crash reports, English, French and Spanish text, the catalog and history databases, the per-OS file layer, the worker layer that analyzes files in one read pass, the `catalog`, `devices`, `stats`, `find`, `history`, `history undo`, `deduplicate`, `patch`, `organize`, `scheme` and `plan` commands, the plan engine, and the TUI shell. Later commands land in later pull requests.
 
 ## Install
 
@@ -35,7 +35,7 @@ dataman devices
 
 `dataman catalog` lists names and metadata, then reads file contents once. Unchanged files are skipped on the next run. A killed scan continues with `dataman catalog --resume`. Online-only cloud files are recorded from metadata and are never downloaded. `--archives` defaults to off. `--live` is not available yet. `--metadata-only` records names without reading contents. `--json` writes English JSON.
 
-With no arguments, `dataman` opens the TUI when it is started from a terminal. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats, History and Plans. Organize and Consolidate are shown as unavailable. Deduplicate builds a plan of exact copies. Plans lists saved plans and can approve one. The catalog wizard collects folders and options, then runs the same catalog as the command. Progress shows files, bytes, speed, time left, the current file, waiting devices and errors, with pause.
+With no arguments, `dataman` opens the TUI when it is started from a terminal. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats, History and Plans. Consolidate is shown as unavailable. Organize walks folders, scheme, clash style and destination, then builds a plan. Deduplicate builds a plan of exact copies. Plans lists saved plans and can approve one. The catalog wizard collects folders and options, then runs the same catalog as the command. Progress shows files, bytes, speed, time left, the current file, waiting devices and errors, with pause.
 
 ```text
 dataman
@@ -86,13 +86,22 @@ dataman patch restore edit.txt.patch
 
 A patch restores the original bytes exactly. The command builds the patch first and shows the real saving. Where the filesystem cannot clone the kept file, dataman warns: "If you edit or delete the kept file, this one can't be restored." Sensitive files are never suggested for patching. `patch create` and `patch restore` only save a plan.
 
+```text
+dataman organize ~/Downloads --scheme os --into ~/Documents
+dataman scheme list
+dataman plan approve ID
+dataman plan commit ID
+```
+
+`organize` matches your rules, then the built-in rules, and saves a plan. It works with no model server. Names change only for a real clash. `--clash` picks number, date, month, date_time, original_folder, content_code or no_rename. Project folders move as one unit. On one volume with hard links, commit stages the new names, then removes the old ones. Without hard links it renames. Across volumes it copies, checks the hash, then removes the original, and only with `--allow-cross-volume`. `scheme list|show|new|validate` manage schemes. `scheme suggest` is not available yet.
+
 Build without HEIC:
 
 ```text
 cargo build --release --no-default-features
 ```
 
-The TUI home screen also opens Deduplicate, Stats, History and Plans. Later pull requests add `organize` and `consolidate`. Those commands will only create a plan. You review it, approve it, then commit it.
+The TUI home screen also opens Deduplicate, Organize, Stats, History and Plans. A later pull request adds `consolidate`. Those commands only create a plan. You review it, approve it, then commit it.
 
 ## History and undo
 

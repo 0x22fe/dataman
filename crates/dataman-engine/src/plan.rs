@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dataman_model::{
-    Approval, ApprovalChannel, ChangeKind, ChangeState, OperationCommand, OperationSource,
-    OperationStatus, Origin, PlanKind, PlanState, StoredPath, SuggestionSource,
+    Approval, ApprovalChannel, ChangeKind, ChangeState, ClashStyle, OperationCommand,
+    OperationSource, OperationStatus, Origin, PlanKind, PlanState, StoredPath, SuggestionSource,
 };
 use dataman_platform::{DataFolderExclusion, FileKind, FileSystem};
 use dataman_store::{
@@ -51,6 +51,8 @@ pub struct PlanChangeDraft {
     pub keeper_path: Option<PathBuf>,
     /// Extra metadata JSON stored with the change. Undo records the original change id here.
     pub meta_json: Option<String>,
+    /// Clash style, set only when organize renamed the file to avoid a clash.
+    pub clash_style: Option<ClashStyle>,
 }
 
 /// Inputs for creating a plan. Later PRs fill this from wizards.
@@ -263,7 +265,7 @@ pub fn create_plan(
                 .as_ref()
                 .map(StoredPath::from_path)
                 .transpose()?,
-            clash_style: None,
+            clash_style: change.clash_style,
             volume_stable_key: snapshot.volume,
         })?;
         sequence_to_id.insert(sequence, row_id);
@@ -990,7 +992,7 @@ fn check_change_safety(
     .into_iter()
     .flatten()
     {
-        if excluded_path(path) {
+        if excluded_path(path) && !staging_path(path) {
             return Err(EngineError::Safety {
                 message: format!("{} is excluded from every operation", path.display()),
             });
@@ -1031,6 +1033,17 @@ pub(crate) fn excluded_path(path: &Path) -> bool {
     path.components().any(|component| {
         let name = component.as_os_str().to_string_lossy();
         name == ".dataman" || name.starts_with(".dataman-stage-")
+    })
+}
+
+/// True when `path` is inside a hidden organize staging folder.
+#[must_use]
+pub(crate) fn staging_path(path: &Path) -> bool {
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_string_lossy()
+            .starts_with(".dataman-stage-")
     })
 }
 

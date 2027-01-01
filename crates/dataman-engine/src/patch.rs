@@ -183,6 +183,8 @@ pub fn create_patch_plan(
                     new_path: Some(patch_path.clone()),
                     keeper_path: Some(request.keeper.clone()),
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 PlanChangeDraft {
                     group: Some(0),
@@ -192,6 +194,8 @@ pub fn create_patch_plan(
                     new_path: None,
                     keeper_path: Some(request.keeper.clone()),
                     meta_json: None,
+
+                    clash_style: None,
                 },
             ],
             allow_application: false,
@@ -260,6 +264,8 @@ pub fn create_restore_plan(
                     })
                     .to_string(),
                 ),
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: request.watch_folders,
@@ -890,6 +896,8 @@ pub(crate) fn apply_near_patches(
                 new_path: Some(patch_path),
                 keeper_path: Some(keeper.clone()),
                 meta_json: None,
+
+                clash_style: None,
             });
             sink.changes.push(PlanChangeDraft {
                 group: Some(sink.group_index),
@@ -899,6 +907,8 @@ pub(crate) fn apply_near_patches(
                 new_path: None,
                 keeper_path: Some(keeper.clone()),
                 meta_json: None,
+
+                clash_style: None,
             });
             *sink.removals += 1;
             *sink.bytes_freed = sink

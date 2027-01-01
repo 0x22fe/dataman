@@ -792,10 +792,11 @@ fn should_skip(
     if exclusion.excludes(fs, path).unwrap_or(false) {
         return Ok(true);
     }
-    if path
-        .file_name()
-        .is_some_and(|name| name == ".dataman" || name == "catalog.lock")
-    {
+    if path.file_name().is_some_and(|name| {
+        name == ".dataman"
+            || name == "catalog.lock"
+            || name.to_string_lossy().starts_with(".dataman-stage-")
+    }) {
         return Ok(true);
     }
     let display = path.to_string_lossy();

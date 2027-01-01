@@ -64,6 +64,8 @@ fn make_rename_plan(store: &Store, tree: &Path) -> (String, String, PathBuf, Pat
                 new_path: Some(to.clone()),
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: true,
@@ -106,6 +108,8 @@ fn commit_without_approval_is_refused() {
                 new_path: Some(tree.join("b.txt")),
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,
@@ -351,6 +355,8 @@ fn build_kind_plan(
                     new_path: Some(to),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -373,6 +379,8 @@ fn build_kind_plan(
                     new_path: Some(to),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert_eq!(fs::read(&from_check).unwrap(), b"link-me");
@@ -395,6 +403,8 @@ fn build_kind_plan(
                     new_path: Some(to),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -415,6 +425,8 @@ fn build_kind_plan(
                     new_path: None,
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -437,6 +449,8 @@ fn build_kind_plan(
                     new_path: None,
                     keeper_path: Some(keeper),
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(keeper_check.exists());
@@ -456,6 +470,8 @@ fn build_kind_plan(
                     new_path: Some(folder),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(folder_check.is_dir());
@@ -475,6 +491,8 @@ fn build_kind_plan(
                     new_path: None,
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(!folder_check.exists());
@@ -502,6 +520,8 @@ fn build_kind_plan(
                     new_path: Some(to),
                     keeper_path: Some(keeper),
                     meta_json: None,
+
+                    clash_style: None,
                 }],
                 Box::new(move || {
                     assert!(from_check.exists());
@@ -577,6 +597,8 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
                     new_path: Some(a2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -586,6 +608,8 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
                     new_path: Some(b2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
             ],
             allow_application: false,
@@ -648,6 +672,8 @@ fn watch_holds_back_a_moved_file_and_runs_the_rest() {
                     new_path: Some(a2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -657,6 +683,8 @@ fn watch_holds_back_a_moved_file_and_runs_the_rest() {
                     new_path: Some(b2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
             ],
             allow_application: false,
@@ -720,6 +748,8 @@ fn watch_holds_back_a_deleted_file_and_runs_the_rest() {
                     new_path: Some(a2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -729,6 +759,8 @@ fn watch_holds_back_a_deleted_file_and_runs_the_rest() {
                     new_path: Some(b2.clone()),
                     keeper_path: None,
                     meta_json: None,
+
+                    clash_style: None,
                 },
             ],
             allow_application: false,
@@ -883,6 +915,8 @@ fn keeper_must_be_confirmed_before_delete() {
                 new_path: None,
                 keeper_path: Some(keeper.clone()),
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,
@@ -931,6 +965,8 @@ fn system_files_are_never_changed() {
                 new_path: Some(PathBuf::from("/tmp/passwd")),
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,
@@ -982,6 +1018,8 @@ fn remove_old_name_requires_the_new_name() {
                 new_path: Some(to.clone()),
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,

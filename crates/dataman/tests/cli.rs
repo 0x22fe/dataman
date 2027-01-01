@@ -527,6 +527,8 @@ fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
                 new_path: Some(to.clone()),
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: true,
@@ -610,6 +612,8 @@ fn plan_commit_honours_an_isolated_trash_folder() {
                 new_path: None,
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,
@@ -864,6 +868,8 @@ fn prepare_kind_plan() -> (IsolatedHome, String, String, PathBuf) {
                     new_path: None,
                     keeper_path: Some(paths.keeper),
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 dataman_engine::PlanChangeDraft {
                     group: None,
@@ -873,6 +879,8 @@ fn prepare_kind_plan() -> (IsolatedHome, String, String, PathBuf) {
                     new_path: Some(paths.patch_to),
                     keeper_path: Some(paths.patch_keeper),
                     meta_json: None,
+
+                    clash_style: None,
                 },
                 draft(
                     dataman_model::ChangeKind::RemoveOldName,
@@ -1033,6 +1041,56 @@ fn copy_sqlite_file(from: &Path, to: &Path) {
     }
 }
 
+/// Copy a prepared home, including its journal, catalog and file tree.
+fn copy_home_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let src = entry.path();
+        let dest = to.join(entry.file_name());
+        let meta = fs::symlink_metadata(&src).unwrap();
+        if meta.is_dir() {
+            copy_home_tree(&src, &dest);
+        } else {
+            fs::copy(&src, &dest).unwrap();
+            fs::set_permissions(&dest, meta.permissions()).unwrap();
+            if let Ok(modified) = meta.modified() {
+                let file = fs::OpenOptions::new().write(true).open(&dest).unwrap();
+                file.set_modified(modified).unwrap();
+            }
+        }
+    }
+}
+
+/// Recreate a prepared crash-test home and point the copied plan at the new paths.
+///
+/// Catalog, plan and approval run once. Each kill copies that home so the
+/// Windows hook can finish every crash point inside the existing time limits.
+fn clone_prepared_plan(
+    template: &(IsolatedHome, String, String, PathBuf),
+) -> (IsolatedHome, String, String, PathBuf) {
+    let (from_home, id, _digest, _tree) = template;
+    let home = isolated_data_home();
+    copy_home_tree(from_home.path(), home.path());
+    let data_dir = dataman_store::DataDir::open_at(expected_data_dir(home.path())).unwrap();
+    let store = dataman_store::Store::open_journal(data_dir).unwrap();
+    let approved = dataman_engine::relocate_copied_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::RelocateCopiedPlanRequest {
+            plan_id: id.clone(),
+            from_home: from_home.path().to_path_buf(),
+            to_home: home.path().to_path_buf(),
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    drop(store);
+    let tree = home.join("files");
+    (home, id.clone(), approved.digest, tree)
+}
+
 fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push(suffix);
@@ -1052,6 +1110,7 @@ fn draft(
         new_path,
         keeper_path: None,
         meta_json: None,
+        clash_style: None,
     }
 }
 
@@ -1219,6 +1278,7 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
     let steps = count_undo_crash_steps();
     assert!(steps > 0, "undo crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_undo_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -1238,9 +1298,12 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_undo_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_undo_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -1468,9 +1531,10 @@ fn count_undo_crash_steps() -> usize {
 fn kill_undo_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_undo_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -1680,6 +1744,7 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
     let steps = count_dedupe_crash_steps();
     assert!(steps > 0, "dedupe crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_dedupe_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -1699,9 +1764,12 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_dedupe_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_dedupe_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -1988,6 +2056,7 @@ fn killed_patch_resumes_to_the_uninterrupted_tree() {
     let steps = count_patch_crash_steps();
     assert!(steps > 0, "patch crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_patch_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -2007,9 +2076,12 @@ fn killed_patch_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_patch_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_patch_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -2116,9 +2188,10 @@ fn count_patch_crash_steps() -> usize {
 fn kill_patch_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_patch_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -2162,9 +2235,10 @@ fn kill_patch_resume_and_compare(
 fn kill_dedupe_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_dedupe_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -2204,4 +2278,353 @@ fn kill_dedupe_resume_and_compare(
     })();
     pool.adopt(home);
     result
+}
+
+fn jpeg_bytes() -> &'static [u8] {
+    &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9,
+    ]
+}
+
+#[test]
+fn organize_saves_a_plan_and_commit_keeps_the_same_contents() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("shot.jpg"), jpeg_bytes()).unwrap();
+    let mut organize = dataman();
+    with_data_home(&mut organize, &home);
+    let output = organize
+        .args([
+            "organize",
+            tree.to_str().unwrap(),
+            "--scheme",
+            "os",
+            "--into",
+            tree.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(tree.join("shot.jpg").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let id = stdout
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_string();
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    assert!(
+        approve
+            .args(["plan", "approve", &id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let digest_out = {
+        let mut show = dataman();
+        with_data_home(&mut show, &home);
+        show.args(["--json", "plan", "show", &id]).output().unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_slice(&digest_out.stdout).unwrap();
+    let digest = json["digest"].as_str().unwrap();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let committed = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            digest,
+            "--no-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        committed.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&committed.stderr),
+        String::from_utf8_lossy(&committed.stdout)
+    );
+    assert!(!tree.join("shot.jpg").exists());
+    assert_eq!(
+        fs::read(tree.join("Photos").join("shot.jpg")).unwrap(),
+        jpeg_bytes()
+    );
+}
+
+#[test]
+fn organize_without_hard_links_renames_the_file() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("shot.jpg"), jpeg_bytes()).unwrap();
+    let mut organize = dataman();
+    with_data_home(&mut organize, &home);
+    let output = organize
+        .env("DATAMAN_TEST_NO_HARDLINKS", "1")
+        .args([
+            "--json",
+            "organize",
+            tree.to_str().unwrap(),
+            "--scheme",
+            "os",
+            "--into",
+            tree.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let kinds: Vec<&str> = json["plan"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|change| change["kind"].as_str())
+        .collect();
+    assert!(kinds.contains(&"rename"), "{kinds:?}");
+    assert!(!kinds.contains(&"add_hard_link"), "{kinds:?}");
+    let id = json["plan"]["id"].as_str().unwrap();
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    assert!(
+        approve
+            .args(["plan", "approve", id])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let digest_out = {
+        let mut show = dataman();
+        with_data_home(&mut show, &home);
+        show.args(["--json", "plan", "show", id]).output().unwrap()
+    };
+    let digest_json: serde_json::Value = serde_json::from_slice(&digest_out.stdout).unwrap();
+    let digest = digest_json["digest"].as_str().unwrap();
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let committed = commit
+        .env("DATAMAN_TEST_NO_HARDLINKS", "1")
+        .args([
+            "plan",
+            "commit",
+            id,
+            "--approve-digest",
+            digest,
+            "--no-watch",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        committed.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&committed.stderr),
+        String::from_utf8_lossy(&committed.stdout)
+    );
+    assert!(!tree.join("shot.jpg").exists());
+    assert_eq!(
+        fs::read(tree.join("Photos").join("shot.jpg")).unwrap(),
+        jpeg_bytes()
+    );
+}
+
+#[test]
+fn organize_help_stays_english() {
+    let output = dataman()
+        .args(["--lang", "fr", "organize", "--help"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("Organize files"), "{text}");
+}
+
+fn prepare_organize_plan() -> (IsolatedHome, String, String, PathBuf) {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("shot.jpg"), jpeg_bytes()).unwrap();
+    let report = dataman_engine::create_organize_plan(
+        &store,
+        Arc::new(dataman_platform::RealFs::new()),
+        dataman_engine::OrganizeRequest {
+            paths: vec![tree.clone()],
+            scheme: "os".to_string(),
+            into: Some(tree.clone()),
+            clash_style: Some(dataman_model::ClashStyle::Number),
+            provider: None,
+            use_existing_catalog: false,
+            allow_application: false,
+            allow_cross_volume: false,
+            watch_folders: false,
+            language: "en".to_string(),
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&report.plan.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, report.plan.id, approved.digest, tree)
+}
+
+fn uninterrupted_organize_tree() -> BTreeMap<String, Vec<u8>> {
+    let (home, id, digest, tree) = prepare_organize_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = run_dataman(commit.args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("uninterrupted organize commit");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    snapshot_tree(&tree)
+}
+
+fn count_organize_crash_steps() -> usize {
+    let (home, id, digest, _tree) = prepare_organize_plan();
+    let report = home.join("organize-crash-steps.txt");
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = run_dataman(commit.env("DATAMAN_TEST_CRASH_REPORT", &report).args([
+        "plan",
+        "commit",
+        &id,
+        "--approve-digest",
+        &digest,
+        "--no-watch",
+    ]))
+    .expect("count organize crash steps");
+    assert!(
+        output.status.success(),
+        "count run failed: stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&report)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("organize crash step count")
+}
+
+fn kill_organize_resume_and_compare(
+    step: usize,
+    expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
+    pool: &HomePool,
+) -> Result<(), String> {
+    let (home, id, digest, tree) = clone_prepared_plan(template);
+    let result = (|| {
+        let mut commit = dataman();
+        with_crash_home(&mut commit, &home);
+        let output = run_dataman(commit.env("DATAMAN_TEST_CRASH", step.to_string()).args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ]))
+        .map_err(|error| format!("organize step {step} spawn failed: {error}"))?;
+        if output.status.success() {
+            return Err(format!(
+                "organize step {step} finished without killing dataman"
+            ));
+        }
+        if !process_was_killed(&output.status) {
+            return Err(format!(
+                "organize step {step} failed without a kill: status {:?} stderr {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        resume_killed_plan(&home, &id, &digest, expected)?;
+        let got = snapshot_tree(&tree);
+        if got != *expected {
+            return Err(format!(
+                "organize resume after kill at crash step {step} differed from an uninterrupted run"
+            ));
+        }
+        Ok(())
+    })();
+    pool.adopt(home);
+    result
+}
+
+#[test]
+fn killed_organize_resumes_to_the_uninterrupted_tree() {
+    let expected = uninterrupted_organize_tree();
+    let steps = count_organize_crash_steps();
+    assert!(steps > 0, "organize crash hooks never ran");
+    let expected = Arc::new(expected);
+    let template = Arc::new(prepare_organize_plan());
+    let pool = HomePool::new();
+    let next = AtomicUsize::new(1);
+    let failure = Mutex::new(None);
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .saturating_mul(2)
+        .clamp(4, 16);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let step = next.fetch_add(1, Ordering::SeqCst);
+                    if step > steps {
+                        break;
+                    }
+                    if let Err(message) = kill_organize_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
+                        *failure.lock().unwrap() = Some(message);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("{message}");
+    }
 }

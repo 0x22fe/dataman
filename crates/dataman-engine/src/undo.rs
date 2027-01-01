@@ -643,6 +643,8 @@ fn reverse_draft(
                 new_path: to,
                 keeper_path: None,
                 meta_json: restore_meta,
+
+                clash_style: None,
             }))
         }
         Some(ChangeKind::CopyToVolume | ChangeKind::RestoreCopy) => {
@@ -662,6 +664,8 @@ fn reverse_draft(
                 new_path: to,
                 keeper_path: None,
                 meta_json: restore_meta,
+
+                clash_style: None,
             }))
         }
         Some(ChangeKind::AddHardLink) => Ok(Some(PlanChangeDraft {
@@ -672,6 +676,8 @@ fn reverse_draft(
             new_path: old_path,
             keeper_path: None,
             meta_json: restore_meta,
+
+            clash_style: None,
         })),
         Some(ChangeKind::RemoveOldName) => {
             let mut to = old_path;
@@ -689,6 +695,8 @@ fn reverse_draft(
                 new_path: to,
                 keeper_path: None,
                 meta_json: restore_meta,
+
+                clash_style: None,
             }))
         }
         Some(ChangeKind::MoveToTrash | ChangeKind::RestoreFromTrash) => {
@@ -719,6 +727,8 @@ fn reverse_draft(
                     new_path: dest,
                     keeper_path: None,
                     meta_json: restore_meta,
+
+                    clash_style: None,
                 }))
             } else if let Some(copy) = identical_copy(store, fs, change)? {
                 Ok(Some(restore_copy_draft(
@@ -757,6 +767,8 @@ fn reverse_draft(
                         .map(stored_to_path)
                         .transpose()?,
                     meta_json: restore_meta,
+
+                    clash_style: None,
                 }))
             } else {
                 Ok(Some(PlanChangeDraft {
@@ -767,6 +779,8 @@ fn reverse_draft(
                     new_path: None,
                     keeper_path: None,
                     meta_json: restore_meta,
+
+                    clash_style: None,
                 }))
             }
         }
@@ -782,6 +796,8 @@ fn reverse_draft(
                 .map(stored_to_path)
                 .transpose()?,
             meta_json: restore_meta,
+
+            clash_style: None,
         })),
         Some(ChangeKind::CreateFolder) => Ok(Some(PlanChangeDraft {
             group: None,
@@ -791,6 +807,8 @@ fn reverse_draft(
             new_path: None,
             keeper_path: None,
             meta_json: restore_meta,
+
+            clash_style: None,
         })),
         Some(ChangeKind::RemoveEmptyFolder) => Ok(Some(PlanChangeDraft {
             group: None,
@@ -800,6 +818,8 @@ fn reverse_draft(
             new_path: old_path.or(new_path),
             keeper_path: None,
             meta_json: restore_meta,
+
+            clash_style: None,
         })),
         None => Ok(None),
     }
@@ -827,6 +847,8 @@ fn restore_copy_draft(
         new_path: to,
         keeper_path: None,
         meta_json: restore_meta_json(change),
+
+        clash_style: None,
     })
 }
 

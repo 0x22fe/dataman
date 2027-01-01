@@ -216,6 +216,8 @@ fn keeper_with_dependent_patch_is_not_removed() {
                 new_path: None,
                 keeper_path: None,
                 meta_json: None,
+
+                clash_style: None,
             }],
             allow_application: false,
             watch_folders: false,

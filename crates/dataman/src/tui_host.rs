@@ -4,16 +4,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dataman_engine::{
-    CatalogRequest, DedupeRemoval, DedupeRequest, EngineSession, SessionCommand, SessionSendError,
-    SessionSnapshot,
+    CatalogRequest, DedupeRemoval, DedupeRequest, EngineSession, OrganizeRequest, SessionCommand,
+    SessionSendError, SessionSnapshot,
 };
-use dataman_model::{DeviceClass, OperationSource, RecurseArchives};
+use dataman_model::{ClashStyle, DeviceClass, OperationSource, RecurseArchives};
 use dataman_platform::FileSystem;
 use dataman_store::Store;
 use dataman_tui::{
     UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDedupePlan, UiDedupeRequest, UiDedupeSet,
-    UiDevice, UiHistoryFile, UiHistoryLine, UiHistoryShow, UiHome, UiPlanLine, UiPlanShow,
-    UiProgress, UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+    UiDevice, UiHistoryFile, UiHistoryLine, UiHistoryShow, UiHome, UiOrganizeMove, UiOrganizePlan,
+    UiOrganizeRequest, UiPlanLine, UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine,
+    UiStuck, UiStuckChoice,
 };
 use dataman_worker::StuckChoice;
 
@@ -80,6 +81,7 @@ fn map_command(command: UiCommand) -> SessionCommand {
         UiCommand::ClearWizard => SessionCommand::ClearWizard,
         UiCommand::StartCatalog(request) => SessionCommand::StartCatalog(map_request(request)),
         UiCommand::StartDedupe(request) => SessionCommand::StartDedupe(map_dedupe(request)),
+        UiCommand::StartOrganize(request) => SessionCommand::StartOrganize(map_organize(request)),
         UiCommand::StartPatch { original, keeper } => SessionCommand::StartPatch {
             original: PathBuf::from(original),
             keeper: PathBuf::from(keeper),
@@ -120,6 +122,27 @@ fn map_request(request: UiCatalogRequest) -> CatalogRequest {
         resume: request.resume,
         include_system: request.include_system,
         include_application: request.include_application,
+        source: OperationSource::Tui,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+fn map_organize(request: UiOrganizeRequest) -> OrganizeRequest {
+    OrganizeRequest {
+        paths: request.roots.into_iter().map(PathBuf::from).collect(),
+        scheme: request.scheme,
+        into: if request.into.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(request.into))
+        },
+        clash_style: ClashStyle::parse(&request.clash),
+        provider: None,
+        use_existing_catalog: false,
+        allow_application: false,
+        allow_cross_volume: request.allow_cross_volume,
+        watch_folders: true,
+        language: request.language,
         source: OperationSource::Tui,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
     }
@@ -305,6 +328,23 @@ fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
                     kept: set.names.iter().map(|name| name.keep).collect(),
                 })
                 .collect(),
+        }),
+        organize: snapshot.organize.map(|report| UiOrganizePlan {
+            id: report.plan.id,
+            digest: report.plan.digest,
+            approved: report.plan.approved,
+            moves: report
+                .moves
+                .into_iter()
+                .map(|item| UiOrganizeMove {
+                    from: item.from,
+                    to: item.to,
+                    renamed: item.renamed,
+                })
+                .collect(),
+            left: report.left,
+            units: report.units,
+            warnings: report.warnings,
         }),
         plan: snapshot.plan.map(|plan| UiPlanShow {
             id: plan.id,

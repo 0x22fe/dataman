@@ -6,7 +6,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::app::{App, DedupeStep, HomeItem, Screen, WizardStep};
+use crate::app::{App, DedupeStep, HomeItem, OrganizeStep, Screen, WizardStep};
 use crate::text::{clip, display_path, escape_display};
 use crate::theme::Theme;
 
@@ -41,6 +41,7 @@ fn title_for(app: &App) -> String {
         Screen::Unavailable => app.locale.text("tui-unavailable-title"),
         Screen::Wizard => app.locale.text("tui-wizard-title"),
         Screen::DedupeWizard | Screen::DedupeReview => app.locale.text("tui-dedupe-title"),
+        Screen::OrganizeWizard | Screen::OrganizeReview => app.locale.text("tui-organize-title"),
         Screen::Progress => app.locale.text("tui-progress-title"),
         Screen::Stats => app.locale.text("tui-stats-title"),
         Screen::History => app.locale.text("tui-history-title"),
@@ -52,8 +53,11 @@ fn title_for(app: &App) -> String {
 fn hint_line(app: &App) -> String {
     match app.screen {
         Screen::Progress => app.locale.text("tui-hints-progress"),
-        Screen::Wizard | Screen::DedupeWizard => app.locale.text("tui-hints-wizard"),
+        Screen::Wizard | Screen::DedupeWizard | Screen::OrganizeWizard => {
+            app.locale.text("tui-hints-wizard")
+        }
         Screen::DedupeReview => app.locale.text("tui-hints-dedupe"),
+        Screen::OrganizeReview => app.locale.text("tui-hints-organize"),
         Screen::Help => app.locale.text("tui-hints-help"),
         Screen::Plan => app.locale.text("tui-hints-plan"),
         Screen::History => app.locale.text("tui-hints-history"),
@@ -84,6 +88,8 @@ fn body_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
         Screen::Wizard => wizard_lines(app, theme, width, &mut lines),
         Screen::DedupeWizard => dedupe_wizard_lines(app, theme, width, &mut lines),
         Screen::DedupeReview => dedupe_review_lines(app, theme, width, &mut lines),
+        Screen::OrganizeWizard => organize_wizard_lines(app, theme, width, &mut lines),
+        Screen::OrganizeReview => organize_review_lines(app, theme, width, &mut lines),
         Screen::Progress => progress_lines(app, theme, width, &mut lines),
         Screen::Stats => stats_lines(app, theme, width, &mut lines),
         Screen::History => history_lines(app, theme, width, &mut lines),
@@ -651,6 +657,109 @@ fn dedupe_wizard_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<L
                 width,
             ));
         }
+    }
+}
+
+fn organize_wizard_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    match app.organize_step {
+        OrganizeStep::Folders => {
+            lines.push(plain(app.locale.text("tui-organize-folders"), theme, width));
+            lines.push(plain(
+                format!("{} {}", app.locale.text("tui-folder"), app.organize.folder),
+                theme,
+                width,
+            ));
+        }
+        OrganizeStep::Scheme => {
+            lines.push(plain(app.locale.text("tui-organize-scheme"), theme, width));
+            lines.push(plain(
+                format!(
+                    "{}: {}",
+                    app.locale.text("tui-organize-scheme-name"),
+                    app.organize.scheme
+                ),
+                theme,
+                width,
+            ));
+        }
+        OrganizeStep::Clash => {
+            lines.push(plain(app.locale.text("tui-organize-clash"), theme, width));
+            lines.push(plain(app.organize.clash.clone(), theme, width));
+        }
+        OrganizeStep::Destination => {
+            lines.push(plain(app.locale.text("tui-organize-into"), theme, width));
+            lines.push(plain(
+                if app.organize.into.is_empty() {
+                    app.organize.folder.clone()
+                } else {
+                    app.organize.into.clone()
+                },
+                theme,
+                width,
+            ));
+            let mark = if app.organize.allow_cross_volume {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            lines.push(plain(
+                format!("{mark} {}", app.locale.text("tui-organize-cross")),
+                theme,
+                width,
+            ));
+        }
+        OrganizeStep::Summary => {
+            lines.push(plain(app.locale.text("tui-organize-summary"), theme, width));
+            lines.push(plain(
+                format!("{} {}", app.locale.text("tui-folder"), app.organize.folder),
+                theme,
+                width,
+            ));
+            lines.push(plain(
+                format!(
+                    "{}: {}",
+                    app.locale.text("tui-organize-scheme-name"),
+                    app.organize.scheme
+                ),
+                theme,
+                width,
+            ));
+        }
+    }
+}
+
+fn organize_review_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    let Some(plan) = app.snapshot.organize.as_ref() else {
+        lines.push(plain(app.locale.text("tui-organize-empty"), theme, width));
+        return;
+    };
+    lines.push(plain(
+        app.locale.text_args(
+            "tui-organize-review",
+            &[
+                ("moves", plan.moves.len().to_string()),
+                ("left", plan.left.len().to_string()),
+            ],
+        ),
+        theme,
+        width,
+    ));
+    for item in plan.moves.iter().take(8) {
+        lines.push(plain(
+            format!("{} -> {}", display_path(&item.from), display_path(&item.to)),
+            theme,
+            width,
+        ));
+    }
+    for warning in plan.warnings.iter().take(3) {
+        lines.push(plain(
+            format!("! {}", escape_display(warning)),
+            theme,
+            width,
+        ));
+    }
+    if plan.approved {
+        lines.push(plain(app.locale.text("tui-dedupe-approved"), theme, width));
     }
 }
 

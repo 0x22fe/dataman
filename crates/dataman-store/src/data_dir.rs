@@ -225,6 +225,34 @@ impl DataDir {
         save_json(self.secrets_path(), secrets)
     }
 
+    /// Names of saved schemes, without the `.json` suffix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the schemes folder cannot be listed.
+    pub fn list_scheme_names(&self) -> Result<Vec<String>, StoreError> {
+        let dir = self.root.join("schemes");
+        let mut names = Vec::new();
+        let entries = fs::read_dir(&dir).map_err(|source| StoreError::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|source| StoreError::Io {
+                path: dir.clone(),
+                source,
+            })?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                names.push(stem.to_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     /// Load a scheme file.
     ///
     /// # Errors

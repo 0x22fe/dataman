@@ -3,7 +3,8 @@
 use dataman_locale::Locale;
 
 use crate::backend::{
-    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDedupeRequest, UiSnapshot, UiStuckChoice,
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDedupeRequest, UiOrganizeRequest, UiSnapshot,
+    UiStuckChoice,
 };
 
 /// Home menu entries.
@@ -13,7 +14,7 @@ pub enum HomeItem {
     Catalog,
     /// Deduplicate wizard.
     Deduplicate,
-    /// Organize, not built yet.
+    /// Organize wizard.
     Organize,
     /// Consolidate, not built yet.
     Consolidate,
@@ -43,7 +44,7 @@ impl HomeItem {
     /// True when this entry is not built yet.
     #[must_use]
     pub const fn unavailable(self) -> bool {
-        matches!(self, Self::Organize | Self::Consolidate)
+        matches!(self, Self::Consolidate)
     }
 }
 
@@ -147,6 +148,72 @@ impl DedupeStep {
     }
 }
 
+/// Organize wizard steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrganizeStep {
+    /// Folders.
+    Folders,
+    /// Scheme.
+    Scheme,
+    /// Clash style.
+    Clash,
+    /// Destination.
+    Destination,
+    /// Summary.
+    Summary,
+}
+
+impl OrganizeStep {
+    /// Next step.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Folders => Self::Scheme,
+            Self::Scheme => Self::Clash,
+            Self::Clash => Self::Destination,
+            Self::Destination | Self::Summary => Self::Summary,
+        }
+    }
+
+    /// Previous step.
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Folders | Self::Scheme => Self::Folders,
+            Self::Clash => Self::Scheme,
+            Self::Destination => Self::Clash,
+            Self::Summary => Self::Destination,
+        }
+    }
+}
+
+/// Organize wizard answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizeAnswers {
+    /// Folder to organize.
+    pub folder: String,
+    /// Scheme name.
+    pub scheme: String,
+    /// Clash style.
+    pub clash: String,
+    /// Destination folder.
+    pub into: String,
+    /// Allow copy across volumes.
+    pub allow_cross_volume: bool,
+}
+
+impl Default for OrganizeAnswers {
+    fn default() -> Self {
+        Self {
+            folder: ".".to_string(),
+            scheme: "os".to_string(),
+            clash: "number".to_string(),
+            into: String::new(),
+            allow_cross_volume: false,
+        }
+    }
+}
+
 /// Screen currently shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -162,6 +229,10 @@ pub enum Screen {
     DedupeWizard,
     /// Deduplicate review.
     DedupeReview,
+    /// Organize wizard.
+    OrganizeWizard,
+    /// Organize review.
+    OrganizeReview,
     /// Catalog progress.
     Progress,
     /// Stats.
@@ -247,6 +318,10 @@ pub struct App {
     pub dedupe_step: DedupeStep,
     /// Deduplicate answers.
     pub dedupe: DedupeAnswers,
+    /// Organize wizard step.
+    pub organize_step: OrganizeStep,
+    /// Organize answers.
+    pub organize: OrganizeAnswers,
     /// Review cursor.
     pub dedupe_index: usize,
     /// Device list cursor.
@@ -281,6 +356,8 @@ impl App {
             wizard: WizardAnswers::default(),
             dedupe_step: DedupeStep::Folders,
             dedupe: DedupeAnswers::default(),
+            organize_step: OrganizeStep::Folders,
+            organize: OrganizeAnswers::default(),
             dedupe_index: 0,
             device_index: 0,
             history_index: 0,
@@ -321,6 +398,12 @@ impl App {
         {
             self.screen = Screen::DedupeReview;
         }
+        if self.screen == Screen::OrganizeWizard
+            && !self.snapshot.busy
+            && self.snapshot.organize.is_some()
+        {
+            self.screen = Screen::OrganizeReview;
+        }
     }
 
     /// Handle a key name such as `down`, `enter`, `esc`, `?`.
@@ -351,6 +434,8 @@ impl App {
             Screen::Wizard => self.on_wizard(key, backend),
             Screen::DedupeWizard => self.on_dedupe_wizard(key, backend),
             Screen::DedupeReview => self.on_dedupe_review(key, backend),
+            Screen::OrganizeWizard => self.on_organize_wizard(key, backend),
+            Screen::OrganizeReview => self.on_organize_review(key, backend),
             Screen::Progress => self.on_progress(key, backend),
             Screen::Stats | Screen::History | Screen::Plan => {
                 if self.screen == Screen::History {
@@ -442,7 +527,11 @@ impl App {
                     self.screen = Screen::DedupeWizard;
                     self.dedupe_step = DedupeStep::Folders;
                 }
-                HomeItem::Organize | HomeItem::Consolidate => {
+                HomeItem::Organize => {
+                    self.screen = Screen::OrganizeWizard;
+                    self.organize_step = OrganizeStep::Folders;
+                }
+                HomeItem::Consolidate => {
                     self.screen = Screen::Unavailable;
                 }
             }
@@ -702,6 +791,99 @@ impl App {
         }
     }
 
+    fn on_organize_wizard(&mut self, key: &str, backend: &dyn UiBackend) {
+        if key == "esc" {
+            if self.organize_step == OrganizeStep::Folders {
+                self.screen = Screen::Home;
+            } else {
+                self.organize_step = self.organize_step.prev();
+            }
+            return;
+        }
+        match self.organize_step {
+            OrganizeStep::Folders => {
+                if key == "backspace" {
+                    self.organize.folder.pop();
+                } else if key == "enter" {
+                    self.organize_step = self.organize_step.next();
+                } else if key.len() == 1 {
+                    self.organize.folder.push_str(key);
+                }
+            }
+            OrganizeStep::Scheme => {
+                if key == "space" {
+                    self.organize.scheme = if self.organize.scheme == "os" {
+                        "topic".to_string()
+                    } else {
+                        "os".to_string()
+                    };
+                } else if key == "enter" {
+                    self.organize_step = self.organize_step.next();
+                }
+            }
+            OrganizeStep::Clash => {
+                if key == "space" {
+                    self.organize.clash = next_clash(&self.organize.clash);
+                } else if key == "enter" {
+                    self.organize_step = self.organize_step.next();
+                }
+            }
+            OrganizeStep::Destination => {
+                if key == "backspace" {
+                    self.organize.into.pop();
+                } else if key == "space" {
+                    self.organize.allow_cross_volume = !self.organize.allow_cross_volume;
+                } else if key == "enter" {
+                    self.organize_step = self.organize_step.next();
+                } else if key.len() == 1 {
+                    self.organize.into.push_str(key);
+                }
+            }
+            OrganizeStep::Summary => {
+                if key == "enter" {
+                    self.send(
+                        backend,
+                        UiCommand::StartOrganize(UiOrganizeRequest {
+                            roots: vec![self.organize.folder.clone()],
+                            scheme: self.organize.scheme.clone(),
+                            into: self.organize.into.clone(),
+                            clash: self.organize.clash.clone(),
+                            allow_cross_volume: self.organize.allow_cross_volume,
+                            language: self.locale.language().as_str().to_string(),
+                        }),
+                    );
+                }
+            }
+        }
+    }
+
+    fn on_organize_review(&mut self, key: &str, backend: &dyn UiBackend) {
+        if key == "esc" {
+            self.screen = Screen::Home;
+            return;
+        }
+        if key == "a" || key == "enter" {
+            if let Some(plan) = self.snapshot.organize.as_ref() {
+                self.send(
+                    backend,
+                    UiCommand::ApprovePlan {
+                        id: plan.id.clone(),
+                    },
+                );
+            }
+        } else if key == "c"
+            && let Some(plan) = self.snapshot.organize.as_ref()
+        {
+            self.send(
+                backend,
+                UiCommand::CommitPlan {
+                    id: plan.id.clone(),
+                    digest: plan.digest.clone(),
+                },
+            );
+        }
+    }
+
     fn on_progress(&mut self, key: &str, backend: &dyn UiBackend) {
         if let Some(stuck) = self.snapshot.progress.stuck.clone() {
             if key == "1" {
@@ -861,6 +1043,19 @@ fn json_string_field(json: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn next_clash(current: &str) -> String {
+    match current {
+        "number" => "date",
+        "date" => "month",
+        "month" => "date_time",
+        "date_time" => "original_folder",
+        "original_folder" => "content_code",
+        "content_code" => "no_rename",
+        _ => "number",
+    }
+    .to_string()
 }
 
 fn json_bool_field(json: &str, key: &str) -> Option<bool> {

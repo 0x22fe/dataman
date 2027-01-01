@@ -20,7 +20,7 @@ use crate::error::EngineError;
 use crate::lock::CommitLock;
 use crate::plan::{
     COMMIT_BATCH, finish_changing, hash_file, load_plan, parse_digest, plan_digest,
-    require_changes, stored_to_path,
+    require_changes, staging_path, stored_to_path,
 };
 
 /// When a test wants the commit to stop.
@@ -448,6 +448,32 @@ fn commit_one(
         })?;
         return Ok(CommitOne::Skipped);
     }
+    if dest_occupied(fs, change)? {
+        let suggested = change
+            .new_path
+            .as_deref()
+            .and_then(|bytes| stored_to_path(bytes).ok())
+            .map(|path| suggested_clash_name(&path))
+            .unwrap_or_default();
+        store
+            .journal()
+            .set_change_approval(change.id, Approval::Waiting)?;
+        store.journal().mark_change_finished(FileChangeDone {
+            id: change.id,
+            state: ChangeState::Skipped,
+            new_path: None,
+            new_file_id: None,
+            new_size: None,
+            new_mtime_ns: None,
+            new_sha256: None,
+            trash_path: None,
+            undo_state: UndoState::NotCarriedOut,
+            error_message: Some(format!(
+                "destination appeared during commit; suggested name {suggested}"
+            )),
+        })?;
+        return Ok(CommitOne::Skipped);
+    }
     if matches!(
         ChangeKind::from_code(change.kind),
         Some(ChangeKind::MoveToTrash | ChangeKind::DeletePermanently)
@@ -476,22 +502,39 @@ fn commit_one(
 
     let old_path = change.old_path.as_deref().map(stored_to_path).transpose()?;
     let start_meta = old_path.as_ref().and_then(|path| fs.metadata(path).ok());
+    // Staging names are absent when the plan is saved. Filling their identity
+    // here would change the approval digest mid-commit.
+    let planned_missing = change.old_file_id.is_none()
+        && change.old_size.is_none()
+        && old_path.as_ref().is_some_and(|path| staging_path(path));
     store.journal().mark_change_started(FileChangeStart {
         id: change.id,
         operation_id,
         old_path: old_path.as_ref().map(StoredPath::from_path).transpose()?,
-        old_file_id: start_meta
-            .as_ref()
-            .and_then(|meta| meta.file_id.as_ref().map(|id| id.as_bytes().to_vec()))
-            .or_else(|| change.old_file_id.clone()),
-        old_size: start_meta
-            .as_ref()
-            .and_then(|meta| i64::try_from(meta.size).ok())
-            .or(change.old_size),
-        old_mtime_ns: start_meta
-            .as_ref()
-            .and_then(|meta| meta.mtime_ns.and_then(|value| i64::try_from(value).ok()))
-            .or(change.old_mtime_ns),
+        old_file_id: if planned_missing {
+            None
+        } else {
+            start_meta
+                .as_ref()
+                .and_then(|meta| meta.file_id.as_ref().map(|id| id.as_bytes().to_vec()))
+                .or_else(|| change.old_file_id.clone())
+        },
+        old_size: if planned_missing {
+            None
+        } else {
+            start_meta
+                .as_ref()
+                .and_then(|meta| i64::try_from(meta.size).ok())
+                .or(change.old_size)
+        },
+        old_mtime_ns: if planned_missing {
+            None
+        } else {
+            start_meta
+                .as_ref()
+                .and_then(|meta| meta.mtime_ns.and_then(|value| i64::try_from(value).ok()))
+                .or(change.old_mtime_ns)
+        },
         old_sha256: change
             .old_sha256
             .as_ref()
@@ -730,22 +773,17 @@ fn apply_change(
             })?;
             let children = fs.read_dir(&path)?;
             if !children.is_empty() {
-                if crate::undo::undo_of(change).is_some() {
-                    return Ok(FileChangeDone {
-                        id: change.id,
-                        state: ChangeState::Skipped,
-                        new_path: None,
-                        new_file_id: None,
-                        new_size: None,
-                        new_mtime_ns: None,
-                        new_sha256: None,
-                        trash_path: None,
-                        undo_state: UndoState::NotCarriedOut,
-                        error_message: Some("folder gained other files".to_string()),
-                    });
-                }
-                return Err(EngineError::Safety {
-                    message: format!("{} is not empty", path.display()),
+                return Ok(FileChangeDone {
+                    id: change.id,
+                    state: ChangeState::Skipped,
+                    new_path: None,
+                    new_file_id: None,
+                    new_size: None,
+                    new_mtime_ns: None,
+                    new_sha256: None,
+                    trash_path: None,
+                    undo_state: UndoState::NotCarriedOut,
+                    error_message: Some("folder is not empty".to_string()),
                 });
             }
             file_change(|| fs.remove_dir(&path))?;
@@ -1216,6 +1254,50 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
     }
 }
 
+fn dest_occupied(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, EngineError> {
+    if !matches!(
+        ChangeKind::from_code(change.kind),
+        Some(ChangeKind::Rename | ChangeKind::AddHardLink | ChangeKind::CopyToVolume)
+    ) {
+        return Ok(false);
+    }
+    let Some(bytes) = change.new_path.as_deref() else {
+        return Ok(false);
+    };
+    let dest = stored_to_path(bytes)?;
+    let Ok(existing) = fs.metadata(&dest) else {
+        return Ok(false);
+    };
+    if ChangeKind::from_code(change.kind) == Some(ChangeKind::AddHardLink)
+        && let Some(old) = change.old_path.as_deref()
+    {
+        let from = stored_to_path(old)?;
+        if let Ok(original) = fs.metadata(&from)
+            && original.file_id.is_some()
+            && original.file_id == existing.file_id
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn suggested_clash_name(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let ext = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy()))
+        .unwrap_or_default();
+    let parent = path.parent().unwrap_or(path);
+    parent
+        .join(format!("{stem} (2){ext}"))
+        .display()
+        .to_string()
+}
+
 fn ready_to_commit(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, EngineError> {
     if crate::undo::undo_of(change).is_some() {
         return undo_ready(fs, change);
@@ -1284,7 +1366,8 @@ fn still_matches(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, E
     };
     let path = stored_to_path(bytes)?;
     let Ok(meta) = fs.metadata(&path) else {
-        return Ok(false);
+        // Staging names are created by an earlier change in the same plan.
+        return Ok(staging_path(&path));
     };
     let mut looks_different = false;
     if let Some(expected) = &change.old_file_id

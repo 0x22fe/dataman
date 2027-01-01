@@ -206,6 +206,8 @@ pub fn create_dedupe_plan(
                         new_path: None,
                         keeper_path: None,
                         meta_json: None,
+
+                        clash_style: None,
                     });
                     removals += 1;
                     bytes_freed = bytes_freed.saturating_add(set.size);
@@ -241,6 +243,8 @@ pub fn create_dedupe_plan(
                         new_path: None,
                         keeper_path: Some(keeper_path.clone()),
                         meta_json: None,
+
+                        clash_style: None,
                     });
                     removals += 1;
                 }
