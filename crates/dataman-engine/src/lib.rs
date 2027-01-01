@@ -23,6 +23,7 @@ mod plan;
 mod session;
 mod size;
 mod stats;
+mod undo;
 
 pub use catalog::{CatalogReport, CatalogRequest, run_catalog, run_catalog_with_control};
 pub use commit::{CommitControl, CommitReport, CommitRequest, CrashWhen, commit_plan, resume_plan};
@@ -32,7 +33,7 @@ pub use error::EngineError;
 pub use find::{FindMatch, FindReport, FindRequest, parse_larger, run_find};
 pub use history::{
     HistoryFileChange, HistoryLine, HistoryListReport, HistoryListRequest, HistoryShowReport,
-    HistoryShowRequest, list_history, parse_since, reject_prune, reject_undo, show_history,
+    HistoryShowRequest, list_history, parse_since, reject_prune, show_history,
 };
 pub use home::{HomeSummary, home_summary};
 pub use plan::{
@@ -47,6 +48,10 @@ pub use size::parse_size;
 pub use stats::{
     StatsBreakdowns, StatsBucket, StatsBy, StatsCoverage, StatsError, StatsPathSize, StatsReport,
     StatsRequest, run_stats,
+};
+pub use undo::{
+    ClashChoice, UndoItem, UndoPlanReport, UndoReadiness, UndoRequest, create_undo_plan,
+    preview_undo,
 };
 
 pub use dataman_analyze::CancelToken;

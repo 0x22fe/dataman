@@ -65,6 +65,18 @@ pub enum EngineError {
     /// Undo is not in this revision.
     #[error("undo is not available yet")]
     UndoUnavailable,
+    /// Per-file details were removed, so the operation cannot be undone.
+    #[error("details were removed from operation {id}; it can't be undone")]
+    DetailsRemoved {
+        /// Operation number.
+        id: i64,
+    },
+    /// Nothing in the selection can be undone.
+    #[error("nothing in operation {id} can be undone")]
+    NothingToUndo {
+        /// Operation number.
+        id: i64,
+    },
     /// History prune is not in this revision.
     #[error("history prune is not available yet")]
     PruneUnavailable,

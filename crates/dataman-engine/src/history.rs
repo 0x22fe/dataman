@@ -100,6 +100,10 @@ pub struct HistoryShowReport {
     pub details_removed: bool,
     /// File changes, when requested.
     pub files: Vec<HistoryFileChange>,
+    /// How many carried-out files were undone.
+    pub files_undone: i64,
+    /// How many carried-out files can still be undone.
+    pub files_undoable: i64,
     /// Journal operation number of this show, if recorded.
     pub operation_id: Option<i64>,
 }
@@ -115,6 +119,8 @@ pub struct HistoryFileChange {
     pub old_path: Option<String>,
     /// New path, if any.
     pub new_path: Option<String>,
+    /// Undo state name.
+    pub undo_state: String,
 }
 
 /// List operations and record this history run.
@@ -201,21 +207,66 @@ pub fn show_history(
             .operation_detail(request.id)?
             .ok_or(EngineError::HistoryMissing { id: request.id })?;
         let mut files = Vec::new();
-        if request.files || request.failed {
+        let mut files_undone = 0;
+        let mut files_undoable = 0;
+        let recorded = if let Some(plan_bytes) = detail.plan_id.as_deref()
+            && let Some(plan_id) = dataman_store::plan_id_from_bytes(plan_bytes)
+        {
+            reader.plan_file_changes(&plan_id)?
+        } else {
+            Vec::new()
+        };
+        if recorded.is_empty() {
             for change in reader.file_changes_for_operation(request.id)? {
-                if request.failed && change.state != ChangeState::Failed.code() {
-                    continue;
+                if change.undo_state == dataman_model::UndoState::Undone.code() {
+                    files_undone += 1;
                 }
-                files.push(HistoryFileChange {
-                    kind: change_kind_name(change.kind),
-                    state: change_state_name(change.state),
-                    old_path: change
-                        .old_path
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
-                    new_path: change
-                        .new_path
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
-                });
+                if change.undo_state == dataman_model::UndoState::CanUndo.code() {
+                    files_undoable += 1;
+                }
+                if request.files || request.failed {
+                    if request.failed && change.state != ChangeState::Failed.code() {
+                        continue;
+                    }
+                    files.push(HistoryFileChange {
+                        kind: change_kind_name(change.kind),
+                        state: change_state_name(change.state),
+                        old_path: change
+                            .old_path
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+                        new_path: change
+                            .new_path
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+                        undo_state: undo_state_name(change.undo_state),
+                    });
+                }
+            }
+        } else {
+            for change in recorded {
+                if change.undo_state == dataman_model::UndoState::Undone.code() {
+                    files_undone += 1;
+                }
+                if change.undo_state == dataman_model::UndoState::CanUndo.code() {
+                    files_undoable += 1;
+                }
+                if request.files || request.failed {
+                    if request.failed && change.state != ChangeState::Failed.code() {
+                        continue;
+                    }
+                    files.push(HistoryFileChange {
+                        kind: change_kind_name(change.kind),
+                        state: change_state_name(change.state),
+                        old_path: change
+                            .old_path
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+                        new_path: change
+                            .new_path
+                            .as_ref()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+                        undo_state: undo_state_name(change.undo_state),
+                    });
+                }
             }
         }
         Ok(HistoryShowReport {
@@ -234,30 +285,13 @@ pub fn show_history(
             files_failed: detail.files_failed,
             details_removed: detail.details_removed_ms.is_some(),
             files,
+            files_undone,
+            files_undoable,
             operation_id,
         })
     })();
     finish_history(store, operation_id, &result);
     result
-}
-
-/// Record a rejected `history undo` and return [`EngineError::UndoUnavailable`].
-///
-/// # Errors
-///
-/// Always returns [`EngineError::UndoUnavailable`].
-pub fn reject_undo(
-    store: &Store,
-    source: OperationSource,
-    app_version: &str,
-) -> Result<(), EngineError> {
-    reject_unavailable(
-        store,
-        source,
-        app_version,
-        "undo",
-        EngineError::UndoUnavailable,
-    )
 }
 
 /// Record a rejected `history prune` and return [`EngineError::PruneUnavailable`].
@@ -431,6 +465,17 @@ fn change_kind_name(code: i64) -> String {
     match ChangeKind::from_code(code) {
         Some(kind) => format!("{kind:?}").to_ascii_lowercase(),
         None => format!("kind_{code}"),
+    }
+}
+
+fn undo_state_name(code: i64) -> String {
+    match dataman_model::UndoState::from_code(code) {
+        Some(dataman_model::UndoState::NotCarriedOut) => "not_carried_out".to_string(),
+        Some(dataman_model::UndoState::CanUndo) => "can_undo".to_string(),
+        Some(dataman_model::UndoState::Undone) => "undone".to_string(),
+        Some(dataman_model::UndoState::Conflict) => "conflict".to_string(),
+        Some(dataman_model::UndoState::CannotUndo) => "cannot_undo".to_string(),
+        None => format!("undo_{code}"),
     }
 }
 

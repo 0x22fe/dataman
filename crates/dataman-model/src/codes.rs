@@ -485,6 +485,10 @@ code_enum! {
         WritePatch = 7,
         /// Remove an empty folder.
         RemoveEmptyFolder = 8,
+        /// Restore a file from the trash to its original path.
+        RestoreFromTrash = 9,
+        /// Copy a surviving identical file back, without removing the source.
+        RestoreCopy = 10,
     }
 }
 

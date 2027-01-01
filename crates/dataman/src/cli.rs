@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dataman_engine::{
-    CancelToken, CatalogRequest, CommitControl, CommitRequest, EngineError, FindRequest,
-    HistoryListRequest, HistoryShowRequest, PlanEditRequest, PlanListRequest, PlanShowRequest,
-    StatsBy, StatsRequest, abandon_plan, approve_plan, commit_plan, edit_plan, list_devices,
-    list_history, list_plans, parse_larger, parse_since, pause_plan, reject_prune, reject_undo,
-    resume_plan, run_catalog, run_find, run_stats, show_history, show_plan,
+    CancelToken, CatalogRequest, ClashChoice, CommitControl, CommitRequest, EngineError,
+    FindRequest, HistoryListRequest, HistoryShowRequest, PlanEditRequest, PlanListRequest,
+    PlanShowRequest, StatsBy, StatsRequest, UndoRequest, abandon_plan, approve_plan, commit_plan,
+    create_undo_plan, edit_plan, list_devices, list_history, list_plans, parse_larger, parse_since,
+    pause_plan, reject_prune, resume_plan, run_catalog, run_find, run_stats, show_history,
+    show_plan,
 };
 use dataman_locale::{LanguageChoice, Locale, is_yes, resolve_language};
 use dataman_model::ApprovalChannel;
@@ -30,8 +31,8 @@ use dataman_store::{CatalogHealth, DataDir, Loaded, Store};
     long_about = "dataman catalogs files, finds duplicates and reorganizes folders.\n\
                   It will run as a TUI by default, as a CLI, or as a local MCP server.\n\
                   With no command it opens the TUI. This build catalogs files, lists devices,
-                  shows stats, finds files, lists history and commits saved plans.
-                  The MCP server lands later."
+                  shows stats, finds files, lists history, undoes a saved operation
+                  and commits saved plans. The MCP server lands later."
 )]
 pub struct Cli {
     /// Interface language: en, fr or es. Regional tags such as fr-CA use French.
@@ -127,6 +128,15 @@ pub enum Command {
     },
 }
 
+/// Clash handling for `history undo`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ClashArg {
+    /// Leave the occupying file and skip this undo.
+    Skip,
+    /// Restore beside it under a numbered name.
+    Rename,
+}
+
 /// History subcommands in this revision.
 #[derive(Debug, Subcommand)]
 pub enum HistoryCommand {
@@ -141,7 +151,7 @@ pub enum HistoryCommand {
         #[arg(long)]
         failed: bool,
     },
-    /// Undo an operation. Not available yet.
+    /// Create an undo plan for an operation. Disk files stay unchanged until commit.
     Undo {
         /// Operation number.
         id: i64,
@@ -151,6 +161,12 @@ pub enum HistoryCommand {
         /// Files to undo.
         #[arg(long = "file")]
         file: Vec<PathBuf>,
+        /// What to do when the original path is occupied: skip or rename.
+        #[arg(long, value_enum, default_value_t = ClashArg::Skip)]
+        on_clash: ClashArg,
+        /// Leave later operations that changed the same files out of the plan.
+        #[arg(long)]
+        no_later: bool,
     },
     /// Remove old history details. Not available yet.
     Prune {
@@ -651,9 +667,39 @@ impl Cli {
                     return Ok(CliOutcome { code: 1 });
                 };
                 match action {
-                    Some(HistoryCommand::Undo { .. }) => {
-                        match reject_undo(store, OperationSource::Cli, env!("CARGO_PKG_VERSION")) {
-                            Ok(()) => Ok(CliOutcome { code: 1 }),
+                    Some(HistoryCommand::Undo {
+                        id,
+                        group,
+                        file,
+                        on_clash,
+                        no_later,
+                    }) => {
+                        progress(&locale, self.json, "history-undo-progress");
+                        match create_undo_plan(
+                            store,
+                            &process_fs(),
+                            UndoRequest {
+                                id: *id,
+                                groups: group.clone(),
+                                files: file.clone(),
+                                on_clash: match on_clash {
+                                    ClashArg::Skip => ClashChoice::Skip,
+                                    ClashArg::Rename => ClashChoice::Rename,
+                                },
+                                include_later: !*no_later,
+                                watch_folders: !self.no_watch,
+                                source: OperationSource::Cli,
+                                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                            },
+                        ) {
+                            Ok(report) => {
+                                if self.json {
+                                    print_json(&report);
+                                } else {
+                                    print_undo_plan(&locale, &report);
+                                }
+                                Ok(CliOutcome { code: 0 })
+                            }
                             Err(error) => {
                                 eprintln!("{}", locale_error(&locale, &error));
                                 Ok(CliOutcome {
@@ -1088,6 +1134,12 @@ fn locale_error(locale: &Locale, error: &EngineError) -> String {
         EngineError::Interrupted => locale.text("catalog-interrupted"),
         EngineError::CatalogDamaged => locale.text("error-catalog-damaged"),
         EngineError::UndoUnavailable => locale.text("error-undo-unavailable"),
+        EngineError::DetailsRemoved { id } => {
+            locale.text_args("error-details-removed", &[("id", id.to_string())])
+        }
+        EngineError::NothingToUndo { id } => {
+            locale.text_args("error-nothing-to-undo", &[("id", id.to_string())])
+        }
         EngineError::PruneUnavailable => locale.text("error-prune-unavailable"),
         EngineError::HistoryMissing { id } => {
             locale.text_args("error-history-missing", &[("id", id.to_string())])
@@ -1305,6 +1357,16 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
     if report.details_removed {
         println!("{}", locale.text("history-details-removed"));
     }
+    println!(
+        "{}",
+        locale.text_args(
+            "history-show-undone",
+            &[
+                ("undone", report.files_undone.to_string()),
+                ("undoable", report.files_undoable.to_string()),
+            ]
+        )
+    );
     for file in &report.files {
         println!(
             "{}",
@@ -1323,6 +1385,49 @@ fn print_history_show(locale: &Locale, report: &dataman_engine::HistoryShowRepor
                 ]
             )
         );
+    }
+}
+
+fn print_undo_plan(locale: &Locale, report: &dataman_engine::UndoPlanReport) {
+    println!(
+        "{}",
+        locale.text_args(
+            "history-undo-plan",
+            &[
+                ("id", report.plan.id.clone()),
+                ("digest", report.plan.digest.clone()),
+            ]
+        )
+    );
+    println!(
+        "{}",
+        locale.text_args(
+            "history-undo-ready",
+            &[
+                ("ready", report.ready.to_string()),
+                ("choice", report.needs_choice.to_string()),
+                ("blocked", report.not_possible.to_string()),
+            ]
+        )
+    );
+    for item in &report.items {
+        println!(
+            "{}",
+            locale.text_args(
+                "history-undo-item",
+                &[
+                    ("path", item.path.clone()),
+                    ("readiness", item.readiness.clone()),
+                    (
+                        "reason",
+                        item.reason.clone().unwrap_or_else(|| "-".to_string())
+                    ),
+                ]
+            )
+        );
+        if item.later {
+            println!("{}", locale.text("history-undo-later"));
+        }
     }
 }
 

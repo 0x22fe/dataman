@@ -55,6 +55,10 @@ pub enum FsOp {
     DeviceForPath,
     /// Copy without overwrite.
     Copy,
+    /// Set modified time.
+    SetMtime,
+    /// Set mode bits.
+    SetMode,
 }
 
 /// Injected behaviour.
@@ -306,6 +310,16 @@ impl<F: FileSystem> FileSystem for FaultFs<F> {
     fn copy_noreplace(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
         self.apply(FsOp::Copy, from)?;
         self.inner.copy_noreplace(from, to)
+    }
+
+    fn set_mtime(&self, path: &Path, mtime_ns: i128) -> Result<(), PlatformError> {
+        self.apply(FsOp::SetMtime, path)?;
+        self.inner.set_mtime(path, mtime_ns)
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), PlatformError> {
+        self.apply(FsOp::SetMode, path)?;
+        self.inner.set_mode(path, mode)
     }
 }
 

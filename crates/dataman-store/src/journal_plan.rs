@@ -155,6 +155,16 @@ pub struct PlanFileChange {
     pub clash_style: Option<i64>,
     /// Undo state.
     pub undo_state: i64,
+    /// Undo reason, if any.
+    pub undo_reason: Option<i64>,
+    /// Change that undid this one.
+    pub undone_by: Option<i64>,
+    /// Short key of the old path.
+    pub old_path_key: Option<i64>,
+    /// Short key of the new path.
+    pub new_path_key: Option<i64>,
+    /// Short key of volume plus file identity.
+    pub file_key: Option<i64>,
     /// Error message.
     pub error_message: Option<String>,
 }
@@ -454,7 +464,8 @@ pub(crate) fn plan_file_changes(
             "SELECT id, plan_id, operation_id, group_id, sequence, depends_on, kind, approval, state,
                     old_path, new_path, old_file_id, old_size, old_mtime_ns, old_sha256, old_meta_json,
                     new_file_id, new_size, new_mtime_ns, new_sha256, trash_path, keeper_path,
-                    clash_style, undo_state, error_message
+                    clash_style, undo_state, undo_reason, undone_by, old_path_key, new_path_key,
+                    file_key, error_message
              FROM file_change WHERE plan_id = ?1 ORDER BY sequence",
         )
         .map_err(|error| db_error(path, error))?;
@@ -729,8 +740,87 @@ fn change_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlanFileChange> 
         keeper_path: row.get(21)?,
         clash_style: row.get(22)?,
         undo_state: row.get(23)?,
-        error_message: row.get(24)?,
+        undo_reason: row.get(24)?,
+        undone_by: row.get(25)?,
+        old_path_key: row.get(26)?,
+        new_path_key: row.get(27)?,
+        file_key: row.get(28)?,
+        error_message: row.get(29)?,
     })
+}
+
+pub(crate) fn file_change(
+    connection: &Connection,
+    path: &Path,
+    id: i64,
+) -> Result<Option<PlanFileChange>, StoreError> {
+    connection
+        .query_row(
+            "SELECT id, plan_id, operation_id, group_id, sequence, depends_on, kind, approval, state,
+                    old_path, new_path, old_file_id, old_size, old_mtime_ns, old_sha256, old_meta_json,
+                    new_file_id, new_size, new_mtime_ns, new_sha256, trash_path, keeper_path,
+                    clash_style, undo_state, undo_reason, undone_by, old_path_key, new_path_key,
+                    file_key, error_message
+             FROM file_change WHERE id = ?1",
+            params![id],
+            change_from_row,
+        )
+        .optional()
+        .map_err(|error| db_error(path, error))
+}
+
+pub(crate) fn later_changes_for_paths(
+    connection: &Connection,
+    path: &Path,
+    after_id: i64,
+    path_keys: &[i64],
+) -> Result<Vec<PlanFileChange>, StoreError> {
+    if path_keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection
+        .prepare(
+            "SELECT id, plan_id, operation_id, group_id, sequence, depends_on, kind, approval, state,
+                    old_path, new_path, old_file_id, old_size, old_mtime_ns, old_sha256, old_meta_json,
+                    new_file_id, new_size, new_mtime_ns, new_sha256, trash_path, keeper_path,
+                    clash_style, undo_state, undo_reason, undone_by, old_path_key, new_path_key,
+                    file_key, error_message
+             FROM file_change
+             WHERE id > ?1 AND state = ?2
+             ORDER BY id",
+        )
+        .map_err(|error| db_error(path, error))?;
+    let rows = statement
+        .query_map(params![after_id, ChangeState::Done.code()], change_from_row)
+        .map_err(|error| db_error(path, error))?;
+    let mut changes = Vec::new();
+    for row in rows {
+        let change = row.map_err(|error| db_error(path, error))?;
+        let hits = path_keys
+            .iter()
+            .any(|key| change.old_path_key == Some(*key) || change.new_path_key == Some(*key));
+        if hits {
+            changes.push(change);
+        }
+    }
+    Ok(changes)
+}
+
+pub(crate) fn mark_undo_state(
+    connection: &Connection,
+    path: &Path,
+    id: i64,
+    undo_state: UndoState,
+    undo_reason: Option<i64>,
+    undone_by: Option<i64>,
+) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "UPDATE file_change SET undo_state = ?1, undo_reason = ?2, undone_by = ?3 WHERE id = ?4",
+            params![undo_state.code(), undo_reason, undone_by, id],
+        )
+        .map_err(|error| db_error(path, error))?;
+    Ok(())
 }
 
 /// Parse a 16-byte plan id from stored bytes.

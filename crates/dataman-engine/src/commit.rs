@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dataman_model::{
     Approval, ChangeKind, ChangeState, OperationCommand, OperationSource, OperationStatus,
-    PlanState, StoredPath, UndoState,
+    PlanKind, PlanState, StoredPath, UndoState,
 };
+use dataman_platform::TrashReceipt;
 use dataman_platform::{FileId, FileKind, FileSystem, FolderWatch};
 use dataman_store::{
     FileChangeDone, FileChangeStart, OperationProgress, PlanFileChange, Store, plan_id_hex,
@@ -148,29 +149,33 @@ pub fn commit_plan(
         "no_watch": request.no_watch,
     })
     .to_string();
+    let undoes_id = undo_target(&plan);
+    let command = if plan.kind == PlanKind::Undo.code() {
+        OperationCommand::Undo
+    } else {
+        OperationCommand::Commit
+    };
     let resumes_id = if request.resume {
-        store
-            .journal()
-            .reader()?
-            .latest_interrupted(OperationCommand::Commit)?
+        store.journal().reader()?.latest_interrupted(command)?
     } else {
         None
     };
     let operation_id = store
         .journal()
         .start_operation(dataman_store::OperationStart {
-            command: OperationCommand::Commit,
+            command,
             source: request.source,
             mcp_access: None,
             parent_id: None,
             resumes_id,
-            undoes_id: None,
+            undoes_id,
             plan_id: Some(plan.id),
             settings_json: settings,
             app_version: request.app_version.clone(),
         })?;
 
     recover_started(store, fs.as_ref(), plan.id)?;
+    finish_undo_marks(store, fs.as_ref(), plan.id)?;
     plan = load_plan(store, Some(&plan_id_hex(&plan.id)))?;
     if plan.state == PlanState::NeedsAttention.code() {
         finish_changing(
@@ -410,7 +415,7 @@ fn commit_one(
             return Ok(CommitOne::Skipped);
         }
     }
-    if !still_matches(fs, change)? {
+    if !ready_to_commit(fs, change)? {
         store
             .journal()
             .set_change_approval(change.id, Approval::OutOfDate)?;
@@ -479,6 +484,7 @@ fn commit_one(
     flush_parents(fs, change)?;
     let needs_attention = outcome.state == ChangeState::NeedsAttention;
     store.journal().mark_change_finished(outcome)?;
+    after_undo_commit(store, fs, change)?;
     if control.hit(change.sequence, CrashWhen::AfterDone) {
         return Err(EngineError::SimulatedCrash);
     }
@@ -672,6 +678,20 @@ fn apply_change(
             })?;
             let children = fs.read_dir(&path)?;
             if !children.is_empty() {
+                if crate::undo::undo_of(change).is_some() {
+                    return Ok(FileChangeDone {
+                        id: change.id,
+                        state: ChangeState::Skipped,
+                        new_path: None,
+                        new_file_id: None,
+                        new_size: None,
+                        new_mtime_ns: None,
+                        new_sha256: None,
+                        trash_path: None,
+                        undo_state: UndoState::NotCarriedOut,
+                        error_message: Some("folder gained other files".to_string()),
+                    });
+                }
                 return Err(EngineError::Safety {
                     message: format!("{} is not empty", path.display()),
                 });
@@ -690,6 +710,62 @@ fn apply_change(
                 error_message: None,
             })
         }
+        ChangeKind::RestoreFromTrash => {
+            let dest = new_path.ok_or_else(|| EngineError::Safety {
+                message: "restore from trash needs the original path".to_string(),
+            })?;
+            if fs.metadata(&dest).is_ok() {
+                return Err(EngineError::Safety {
+                    message: format!("{} already exists", dest.display()),
+                });
+            }
+            if let Some(parent) = dest.parent()
+                && fs.metadata(parent).is_err()
+            {
+                file_change(|| fs.create_dir(parent))?;
+            }
+            let trash = old_path.clone();
+            let receipt = TrashReceipt {
+                original: dest.clone(),
+                trash_path: trash,
+                file_id: change
+                    .old_file_id
+                    .as_ref()
+                    .map(|bytes| FileId::from_bytes(bytes.clone())),
+            };
+            file_change(|| fs.restore_from_trash(&receipt))?;
+            restore_recorded_meta(fs, change, &dest)?;
+            done_from_path(fs, change.id, Some(&dest), None, UndoState::CanUndo)
+        }
+        ChangeKind::RestoreCopy => {
+            let from = old_path.ok_or_else(|| EngineError::Safety {
+                message: "restore copy needs the surviving file".to_string(),
+            })?;
+            let to = new_path.ok_or_else(|| EngineError::Safety {
+                message: "restore copy needs the destination path".to_string(),
+            })?;
+            if fs.metadata(&to).is_ok() {
+                return Err(EngineError::Safety {
+                    message: format!("{} already exists", to.display()),
+                });
+            }
+            if let Some(parent) = to.parent()
+                && fs.metadata(parent).is_err()
+            {
+                file_change(|| fs.create_dir(parent))?;
+            }
+            file_change(|| fs.copy_noreplace(&from, &to))?;
+            let source_hash = hash_file(fs, &from)?;
+            let copy_hash = hash_file(fs, &to)?;
+            if source_hash != copy_hash {
+                let _ = file_change(|| fs.remove_file(&to));
+                return Err(EngineError::Safety {
+                    message: "restored copy hash did not match".to_string(),
+                });
+            }
+            restore_recorded_meta(fs, change, &to)?;
+            done_from_path(fs, change.id, Some(&to), None, UndoState::CanUndo)
+        }
     }
 }
 
@@ -707,7 +783,10 @@ fn recover_started(
             return Ok(());
         }
         match recover_one(fs, &change)? {
-            Recover::Done(done) => store.journal().mark_change_finished(done)?,
+            Recover::Done(done) => {
+                store.journal().mark_change_finished(done)?;
+                after_undo_commit(store, fs, &change)?;
+            }
             Recover::Retry => {
                 store.journal().mark_change_finished(FileChangeDone {
                     id: change.id,
@@ -953,6 +1032,105 @@ fn recover_one(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<Recover, 
                 Ok(Recover::Attention)
             }
         }
+        ChangeKind::RestoreFromTrash => match &new_meta {
+            Some(new)
+                if expected
+                    .as_ref()
+                    .is_none_or(|id| new.file_id.as_ref() == Some(id)) =>
+            {
+                Ok(Recover::Done(done_from_path(
+                    fs,
+                    change.id,
+                    new_path.as_deref(),
+                    None,
+                    UndoState::CanUndo,
+                )?))
+            }
+            None => Ok(Recover::Retry),
+            _ => Ok(Recover::Attention),
+        },
+        ChangeKind::RestoreCopy => match (&old_meta, &new_meta) {
+            (Some(_), Some(_)) => {
+                if let (Some(from), Some(to)) = (&old_path, &new_path) {
+                    let source = hash_file(fs, from)?;
+                    let copy = hash_file(fs, to)?;
+                    if source == copy {
+                        return Ok(Recover::Done(done_from_path(
+                            fs,
+                            change.id,
+                            Some(to),
+                            None,
+                            UndoState::CanUndo,
+                        )?));
+                    }
+                }
+                Ok(Recover::Attention)
+            }
+            (Some(_), None) => Ok(Recover::Retry),
+            (None, Some(_)) => Ok(Recover::Done(done_from_path(
+                fs,
+                change.id,
+                new_path.as_deref(),
+                None,
+                UndoState::CanUndo,
+            )?)),
+            _ => Ok(Recover::Attention),
+        },
+    }
+}
+
+fn ready_to_commit(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, EngineError> {
+    if crate::undo::undo_of(change).is_some() {
+        return undo_ready(fs, change);
+    }
+    still_matches(fs, change)
+}
+
+fn undo_ready(fs: &dyn FileSystem, change: &PlanFileChange) -> Result<bool, EngineError> {
+    let kind = ChangeKind::from_code(change.kind);
+    match kind {
+        Some(ChangeKind::RestoreFromTrash) => {
+            if let Some(bytes) = change.old_path.as_deref() {
+                let trash = stored_to_path(bytes)?;
+                return Ok(fs.metadata(&trash).is_ok());
+            }
+            Ok(false)
+        }
+        Some(ChangeKind::RestoreCopy) => {
+            let Some(bytes) = change.old_path.as_deref() else {
+                return Ok(false);
+            };
+            let from = stored_to_path(bytes)?;
+            Ok(fs.metadata(&from).is_ok())
+        }
+        Some(ChangeKind::CreateFolder) => Ok(true),
+        Some(ChangeKind::RemoveEmptyFolder | ChangeKind::DeletePermanently) => {
+            still_matches(fs, change)
+        }
+        Some(
+            ChangeKind::Rename
+            | ChangeKind::CopyToVolume
+            | ChangeKind::AddHardLink
+            | ChangeKind::RemoveOldName,
+        ) => {
+            let Some(bytes) = change.old_path.as_deref() else {
+                return Ok(false);
+            };
+            let path = stored_to_path(bytes)?;
+            let Ok(meta) = fs.metadata(&path) else {
+                return Ok(false);
+            };
+            if let Some(expected) = &change.old_file_id
+                && meta
+                    .file_id
+                    .as_ref()
+                    .is_some_and(|found| found.as_bytes() != expected.as_slice())
+            {
+                return Ok(false);
+            }
+            Ok(true)
+        }
+        _ => still_matches(fs, change),
     }
 }
 
@@ -1086,7 +1264,14 @@ fn recheck_plan_files(
         if change.approval == Approval::Rejected.code() {
             continue;
         }
-        if !still_matches(fs, change)? {
+        if let Some(depends) = change.depends_on
+            && changes
+                .iter()
+                .any(|parent| parent.id == depends && parent.state != ChangeState::Done.code())
+        {
+            continue;
+        }
+        if !ready_to_commit(fs, change)? {
             mark_out_of_date(store, &changes, change.id)?;
         }
     }
@@ -1321,4 +1506,72 @@ fn plan_id_bytes(bytes: &[u8]) -> Result<[u8; 16], EngineError> {
     dataman_store::plan_id_from_bytes(bytes).ok_or_else(|| EngineError::PlanMissing {
         id: "invalid".to_string(),
     })
+}
+
+fn undo_target(plan: &dataman_store::PlanRow) -> Option<i64> {
+    serde_json::from_str::<serde_json::Value>(&plan.config_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("undoes_operation_id")
+                .and_then(serde_json::Value::as_i64)
+        })
+}
+
+fn restore_recorded_meta(
+    fs: &dyn FileSystem,
+    change: &PlanFileChange,
+    path: &Path,
+) -> Result<(), EngineError> {
+    if let Some(mtime) = crate::undo::restore_mtime_ns(change) {
+        let _ = fs.set_mtime(path, mtime);
+    }
+    if let Some(mode) = crate::undo::restore_mode(change) {
+        let _ = fs.set_mode(path, mode);
+    }
+    Ok(())
+}
+
+fn finish_undo_marks(
+    store: &Store,
+    fs: &dyn FileSystem,
+    plan_id: [u8; 16],
+) -> Result<(), EngineError> {
+    for change in store.journal().reader()?.plan_file_changes(&plan_id)? {
+        if change.state == ChangeState::Done.code() && crate::undo::undo_of(&change).is_some() {
+            after_undo_commit(store, fs, &change)?;
+        }
+    }
+    Ok(())
+}
+
+fn after_undo_commit(
+    store: &Store,
+    fs: &dyn FileSystem,
+    change: &PlanFileChange,
+) -> Result<(), EngineError> {
+    let Some(original_id) = crate::undo::undo_of(change) else {
+        return Ok(());
+    };
+    if let Some(path) = change
+        .new_path
+        .as_deref()
+        .map(stored_to_path)
+        .transpose()?
+        .or(change.old_path.as_deref().map(stored_to_path).transpose()?)
+        && fs.metadata(&path).is_ok()
+    {
+        restore_recorded_meta(fs, change, &path)?;
+    }
+    store
+        .journal()
+        .mark_undo_state(original_id, UndoState::Undone, None, Some(change.id))?;
+    if let Some(original) = store.journal().reader()?.file_change(original_id)?
+        && let Some(previous) = crate::undo::undo_of(&original)
+    {
+        store
+            .journal()
+            .mark_undo_state(previous, UndoState::CanUndo, None, None)?;
+    }
+    Ok(())
 }

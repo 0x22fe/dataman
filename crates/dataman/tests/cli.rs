@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dataman_platform::FileSystem;
+
 static HOME_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Path to the `dataman` binary built for this test crate.
@@ -379,11 +381,14 @@ fn plan_commit_without_a_digest_needs_approval_when_not_a_terminal() {
                 old_path: Some(from.clone()),
                 new_path: Some(to.clone()),
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: true,
             source: dataman_model::OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -459,11 +464,14 @@ fn plan_commit_honours_an_isolated_trash_folder() {
                 old_path: Some(trash_me.clone()),
                 new_path: None,
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: false,
             source: dataman_model::OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -733,6 +741,7 @@ fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
                     old_path: Some(extra),
                     new_path: None,
                     keeper_path: Some(keeper),
+                    meta_json: None,
                 },
                 draft(
                     dataman_model::ChangeKind::WritePatch,
@@ -754,6 +763,8 @@ fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
             watch_folders: false,
             source: dataman_model::OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -781,6 +792,7 @@ fn draft(
         old_path,
         new_path,
         keeper_path: None,
+        meta_json: None,
     }
 }
 
@@ -864,6 +876,377 @@ fn process_was_killed(status: &ExitStatus) -> bool {
         }
     }
     !matches!(status.code(), Some(0 | 1 | 2 | 3 | 4 | 5 | 130))
+}
+
+#[test]
+fn history_undo_creates_a_plan_and_commit_restores_files() {
+    let (home, operation_id, tree, from, to) = prepare_committed_rename();
+    let mut undo = dataman();
+    with_data_home(&mut undo, &home);
+    let output = undo
+        .args(["--json", "history", "undo", &operation_id.to_string()])
+        .output()
+        .expect("history undo");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let plan_id = report["plan"]["id"].as_str().unwrap().to_string();
+    let digest = report["plan"]["digest"].as_str().unwrap().to_string();
+    assert!(!from.exists());
+    assert!(to.exists());
+
+    let mut approve = dataman();
+    with_data_home(&mut approve, &home);
+    let output = approve
+        .args(["plan", "approve", &plan_id])
+        .output()
+        .expect("approve undo");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &plan_id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("commit undo");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(fs::read(&from).unwrap(), b"cli-undo");
+    assert!(!to.exists());
+    let _ = tree;
+}
+
+#[test]
+fn french_history_undo_output_is_translated() {
+    let (home, operation_id, _tree, _from, _to) = prepare_committed_rename();
+    let mut undo = dataman();
+    with_data_home(&mut undo, &home);
+    let output = undo
+        .args(["--lang", "fr", "history", "undo", &operation_id.to_string()])
+        .output()
+        .expect("french undo");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Plan d'annulation") || stdout.contains("annulation"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn killed_undo_resumes_to_the_uninterrupted_tree() {
+    let expected = uninterrupted_undo_tree();
+    let steps = count_undo_crash_steps();
+    assert!(steps > 0, "undo crash hooks never ran");
+    let expected = Arc::new(expected);
+    let next = AtomicUsize::new(1);
+    let failure = Mutex::new(None);
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .saturating_mul(2)
+        .clamp(4, 16);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let step = next.fetch_add(1, Ordering::SeqCst);
+                    if step > steps {
+                        break;
+                    }
+                    if let Err(message) = kill_undo_resume_and_compare(step, expected.as_ref()) {
+                        *failure.lock().unwrap() = Some(message);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("{message}");
+    }
+}
+
+fn prepare_committed_rename() -> (PathBuf, i64, PathBuf, PathBuf, PathBuf) {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let from = tree.join("old.txt");
+    let to = tree.join("new.txt");
+    fs::write(&from, b"cli-undo").unwrap();
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![draft(
+                dataman_model::ChangeKind::Rename,
+                Some(from.clone()),
+                Some(to.clone()),
+            )],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    let mut commit = dataman();
+    with_data_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &shown.id,
+            "--approve-digest",
+            &approved.digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("commit rename");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let operation_id = commit_operation_id(&home);
+    (home, operation_id, tree, from, to)
+}
+
+fn commit_operation_id(home: &Path) -> i64 {
+    let mut history = dataman();
+    with_data_home(&mut history, &home.to_path_buf());
+    let output = history
+        .args(["--json", "history", "--all", "--command", "commit"])
+        .output()
+        .expect("history commit");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["command"] == "commit")
+        .and_then(|row| row["id"].as_i64())
+        .expect("commit operation")
+}
+
+fn prepare_undo_plan() -> (PathBuf, String, String, PathBuf) {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    let from = tree.join("rename-old.txt");
+    let to = tree.join("rename-new.txt");
+    fs::write(&from, b"rename-me").unwrap();
+    let trash_me = tree.join("trash-me.txt");
+    fs::write(&trash_me, b"trash-me").unwrap();
+    let fs_impl: Arc<dyn FileSystem> = Arc::new(dataman_platform::RealFs::with_trash_root(
+        home.join("trash"),
+    ));
+    let shown = dataman_engine::create_plan(
+        &store,
+        fs_impl.as_ref(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                draft(dataman_model::ChangeKind::Rename, Some(from), Some(to)),
+                draft(dataman_model::ChangeKind::MoveToTrash, Some(trash_me), None),
+            ],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    // Setup stays in process so each crash step only pays for the undo commit
+    // kill and resume. The kill still targets the real `dataman` process.
+    let committed = dataman_engine::commit_plan(
+        &store,
+        Arc::clone(&fs_impl),
+        dataman_engine::CommitRequest {
+            id: Some(shown.id.clone()),
+            approve_digest: Some(approved.digest.clone()),
+            no_watch: true,
+            resume: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+        &dataman_engine::CommitControl::new(),
+    )
+    .unwrap();
+    let operation_id = committed.operation_id.expect("commit operation");
+    let undo = dataman_engine::create_undo_plan(
+        &store,
+        fs_impl.as_ref(),
+        dataman_engine::UndoRequest {
+            id: operation_id,
+            groups: Vec::new(),
+            files: Vec::new(),
+            on_clash: dataman_engine::ClashChoice::Skip,
+            include_later: true,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved_undo = dataman_engine::approve_plan(
+        &store,
+        Some(&undo.plan.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, undo.plan.id, approved_undo.digest, tree)
+}
+
+fn uninterrupted_undo_tree() -> BTreeMap<String, Vec<u8>> {
+    let (home, id, digest, tree) = prepare_undo_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("uninterrupted undo commit");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    snapshot_tree(&tree)
+}
+
+fn count_undo_crash_steps() -> usize {
+    let (home, id, digest, _tree) = prepare_undo_plan();
+    let report = home.join("undo-crash-steps.txt");
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH_REPORT", &report)
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("count undo crash steps");
+    assert!(
+        output.status.success(),
+        "count run failed: stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&report)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("undo crash step count")
+}
+
+fn kill_undo_resume_and_compare(
+    step: usize,
+    expected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let (home, id, digest, tree) = prepare_undo_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH", step.to_string())
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .map_err(|error| format!("undo step {step} spawn failed: {error}"))?;
+    if output.status.success() {
+        return Err(format!("undo step {step} finished without killing dataman"));
+    }
+    if !process_was_killed(&output.status) {
+        return Err(format!(
+            "undo step {step} failed without a kill: status {:?} stderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    resume_killed_plan(&home, &id, &digest, expected)?;
+    let got = snapshot_tree(&tree);
+    if got != *expected {
+        return Err(format!(
+            "undo resume after kill at crash step {step} differed from an uninterrupted run"
+        ));
+    }
+    Ok(())
 }
 
 #[test]

@@ -54,6 +54,7 @@ fn hint_line(app: &App) -> String {
         Screen::Wizard => app.locale.text("tui-hints-wizard"),
         Screen::Help => app.locale.text("tui-hints-help"),
         Screen::Plan => app.locale.text("tui-hints-plan"),
+        Screen::History => app.locale.text("tui-hints-history"),
         _ => app.locale.text("tui-hints-home"),
     }
 }
@@ -482,6 +483,55 @@ fn plan_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'stat
 }
 
 fn history_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    if app.history_open
+        && let Some(detail) = &app.snapshot.history_show
+    {
+        lines.push(plain(
+            app.locale.text_args(
+                "history-show-header",
+                &[
+                    ("id", detail.id.to_string()),
+                    ("command", detail.command.clone()),
+                ],
+            ),
+            theme,
+            width,
+        ));
+        lines.push(plain(
+            app.locale.text_args(
+                "tui-history-undone",
+                &[
+                    ("undone", detail.files_undone.to_string()),
+                    ("changed", detail.files_changed.to_string()),
+                ],
+            ),
+            theme,
+            width,
+        ));
+        if let Some(plan_id) = &detail.undo_plan_id {
+            lines.push(plain(
+                app.locale
+                    .text_args("tui-history-undo-plan", &[("id", plan_id.clone())]),
+                theme,
+                width,
+            ));
+        }
+        for file in detail.files.iter().take(8) {
+            lines.push(plain(
+                app.locale.text_args(
+                    "tui-history-file",
+                    &[
+                        ("kind", file.kind.clone()),
+                        ("path", escape_display(&file.path)),
+                        ("undo", file.undo_state.clone()),
+                    ],
+                ),
+                theme,
+                width,
+            ));
+        }
+        return;
+    }
     if app.snapshot.history.is_empty() {
         lines.push(plain(app.locale.text("history-empty"), theme, width));
         return;

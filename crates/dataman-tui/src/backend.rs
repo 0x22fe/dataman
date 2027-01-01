@@ -74,6 +74,16 @@ pub enum UiCommand {
     LoadStats,
     /// Load history.
     LoadHistory,
+    /// Show one history operation.
+    ShowHistory {
+        /// Operation number.
+        id: i64,
+    },
+    /// Create an undo plan for one operation.
+    CreateUndoPlan {
+        /// Operation number.
+        id: i64,
+    },
     /// Load saved plans.
     LoadPlans,
     /// Approve the selected plan.
@@ -211,6 +221,34 @@ pub struct UiHistoryLine {
     pub status: String,
 }
 
+/// One file in a history detail view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiHistoryFile {
+    /// Kind name.
+    pub kind: String,
+    /// Display path.
+    pub path: String,
+    /// Undo state name.
+    pub undo_state: String,
+}
+
+/// History detail for the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiHistoryShow {
+    /// Operation number.
+    pub id: i64,
+    /// Command name.
+    pub command: String,
+    /// Files changed.
+    pub files_changed: i64,
+    /// Files already undone.
+    pub files_undone: i64,
+    /// File lines.
+    pub files: Vec<UiHistoryFile>,
+    /// Undo plan id, if one was just created.
+    pub undo_plan_id: Option<String>,
+}
+
 /// Latest host snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct UiSnapshot {
@@ -226,6 +264,8 @@ pub struct UiSnapshot {
     pub stats: Option<UiStats>,
     /// History, when loaded.
     pub history: Vec<UiHistoryLine>,
+    /// Open history detail.
+    pub history_show: Option<UiHistoryShow>,
     /// Last error.
     pub error: Option<String>,
     /// Host is working.

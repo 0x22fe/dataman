@@ -49,6 +49,8 @@ pub struct PlanChangeDraft {
     pub new_path: Option<PathBuf>,
     /// Keeper that must stay, for a duplicate removal.
     pub keeper_path: Option<PathBuf>,
+    /// Extra metadata JSON stored with the change. Undo records the original change id here.
+    pub meta_json: Option<String>,
 }
 
 /// Inputs for creating a plan. Later PRs fill this from wizards.
@@ -68,6 +70,10 @@ pub struct CreatePlanRequest {
     pub source: OperationSource,
     /// Application version.
     pub app_version: String,
+    /// Extra plan config merged into `config_json`.
+    pub extra_config: Option<serde_json::Value>,
+    /// Command recorded for this create. Defaults to plan.
+    pub command: Option<OperationCommand>,
 }
 
 /// One plan in a list.
@@ -180,18 +186,26 @@ pub fn create_plan(
     .to_string();
     let operation_id = start_changing(
         store,
-        OperationCommand::Plan,
+        request.command.unwrap_or(OperationCommand::Plan),
         request.source,
         None,
         &settings,
         &request.app_version,
     )?;
     let id = new_plan_id();
-    let config = serde_json::json!({
+    let mut config_value = serde_json::json!({
         "allow_application": request.allow_application,
         "watch_folders": request.watch_folders,
-    })
-    .to_string();
+    });
+    if let Some(extra) = &request.extra_config
+        && let Some(object) = config_value.as_object_mut()
+        && let Some(extra_object) = extra.as_object()
+    {
+        for (key, value) in extra_object {
+            object.insert(key.clone(), value.clone());
+        }
+    }
+    let config = config_value.to_string();
     store.journal().insert_plan(PlanInsert {
         id,
         kind: request.kind,
@@ -243,7 +257,7 @@ pub fn create_plan(
             old_size: snapshot.size,
             old_mtime_ns: snapshot.mtime_ns,
             old_sha256: snapshot.sha256,
-            old_meta_json: snapshot.meta_json,
+            old_meta_json: change.meta_json.clone().or(snapshot.meta_json),
             keeper_path: change
                 .keeper_path
                 .as_ref()
@@ -774,6 +788,8 @@ fn change_kind_name(code: i64) -> &'static str {
         Some(ChangeKind::DeletePermanently) => "delete_permanently",
         Some(ChangeKind::WritePatch) => "write_patch",
         Some(ChangeKind::RemoveEmptyFolder) => "remove_empty_folder",
+        Some(ChangeKind::RestoreFromTrash) => "restore_from_trash",
+        Some(ChangeKind::RestoreCopy) => "restore_copy",
         None => "unknown",
     }
 }
@@ -831,7 +847,16 @@ fn snapshot_old(fs: &dyn FileSystem, path: Option<&Path>) -> Result<OldSnapshot,
             volume: None,
         });
     };
-    let meta = fs.metadata(path)?;
+    let Ok(meta) = fs.metadata(path) else {
+        return Ok(OldSnapshot {
+            file_id: None,
+            size: None,
+            mtime_ns: None,
+            sha256: None,
+            meta_json: None,
+            volume: None,
+        });
+    };
     let sha256 = if meta.kind == FileKind::File && !meta.cloud_placeholder {
         Some(hash_file(fs, path)?)
     } else {

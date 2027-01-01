@@ -175,6 +175,8 @@ pub struct App {
     pub device_index: usize,
     /// History cursor.
     pub history_index: usize,
+    /// True when history detail is open.
+    pub history_open: bool,
     /// Plan cursor.
     pub plan_index: usize,
     /// Latest host snapshot.
@@ -201,6 +203,7 @@ impl App {
             wizard: WizardAnswers::default(),
             device_index: 0,
             history_index: 0,
+            history_open: false,
             plan_index: 0,
             snapshot: UiSnapshot::default(),
             status: String::new(),
@@ -261,15 +264,11 @@ impl App {
             Screen::Wizard => self.on_wizard(key, backend),
             Screen::Progress => self.on_progress(key, backend),
             Screen::Stats | Screen::History | Screen::Plan => {
-                if key == "esc" {
+                if self.screen == Screen::History {
+                    self.on_history(key, backend);
+                } else if key == "esc" {
                     self.screen = Screen::Home;
                     self.send(backend, UiCommand::LoadHome);
-                } else if self.screen == Screen::History {
-                    if key == "down" {
-                        self.history_index = self.history_index.saturating_add(1);
-                    } else if key == "up" {
-                        self.history_index = self.history_index.saturating_sub(1);
-                    }
                 } else if self.screen == Screen::Plan {
                     if key == "down" {
                         self.plan_index = self.plan_index.saturating_add(1);
@@ -343,6 +342,7 @@ impl App {
                 }
                 HomeItem::History => {
                     self.screen = Screen::History;
+                    self.history_open = false;
                     self.send(backend, UiCommand::LoadHistory);
                 }
                 HomeItem::Plan => {
@@ -353,6 +353,50 @@ impl App {
                     self.screen = Screen::Unavailable;
                 }
             }
+        }
+    }
+
+    fn on_history(&mut self, key: &str, backend: &dyn UiBackend) {
+        if key == "esc" {
+            if self.history_open {
+                self.history_open = false;
+            } else {
+                self.screen = Screen::Home;
+                self.send(backend, UiCommand::LoadHome);
+            }
+            return;
+        }
+        if self.history_open {
+            if (key == "u" || key == "U")
+                && let Some(id) = self.snapshot.history_show.as_ref().map(|detail| detail.id)
+            {
+                self.send(backend, UiCommand::CreateUndoPlan { id });
+            }
+            return;
+        }
+        if key == "down" {
+            self.history_index = self.history_index.saturating_add(1);
+        } else if key == "up" {
+            self.history_index = self.history_index.saturating_sub(1);
+        } else if key == "enter"
+            && let Some(id) = self
+                .snapshot
+                .history
+                .get(self.history_index)
+                .map(|line| line.id)
+        {
+            self.history_open = true;
+            self.send(backend, UiCommand::ShowHistory { id });
+        } else if (key == "u" || key == "U")
+            && let Some(id) = self
+                .snapshot
+                .history
+                .get(self.history_index)
+                .map(|line| line.id)
+        {
+            self.history_open = true;
+            self.send(backend, UiCommand::ShowHistory { id });
+            self.send(backend, UiCommand::CreateUndoPlan { id });
         }
     }
 
