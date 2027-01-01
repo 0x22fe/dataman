@@ -1438,6 +1438,12 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
     }
 }
 
+fn set_mtime(path: &Path, secs: u64) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
 fn prepare_dedupe_plan() -> (PathBuf, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
@@ -1447,6 +1453,8 @@ fn prepare_dedupe_plan() -> (PathBuf, String, String, PathBuf) {
     fs::create_dir_all(&tree).unwrap();
     fs::write(tree.join("keep.txt"), b"crash-dedupe").unwrap();
     fs::write(tree.join("extra.txt"), b"crash-dedupe").unwrap();
+    set_mtime(&tree.join("keep.txt"), 1_700_000_000);
+    set_mtime(&tree.join("extra.txt"), 1_700_000_100);
     let fs_impl: Arc<dyn FileSystem> = Arc::new(dataman_platform::RealFs::with_trash_root(
         home.join("trash"),
     ));

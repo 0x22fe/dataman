@@ -32,6 +32,25 @@ fn open_store(dir: &Path) -> Store {
     Store::open(DataDir::open_at(dir).unwrap()).unwrap()
 }
 
+/// Write two identical files and pin mtimes so the keeper is stable.
+///
+/// Crash tests compare two independent trees. Oldest-mtime keeper choice
+/// must not flip when the filesystem clock cannot tell the writes apart.
+fn write_crash_pair(tree: &Path) {
+    let keep = tree.join("keep.txt");
+    let extra = tree.join("extra.txt");
+    fs::write(&keep, b"same").unwrap();
+    fs::write(&extra, b"same").unwrap();
+    set_mtime(&keep, 1_700_000_000);
+    set_mtime(&extra, 1_700_000_100);
+}
+
+fn set_mtime(path: &Path, secs: u64) {
+    let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+        .unwrap();
+}
+
 fn request(root: &Path) -> DedupeRequest {
     DedupeRequest {
         paths: vec![root.to_path_buf()],
@@ -332,8 +351,7 @@ fn kill_at_every_step_resumes_to_the_same_tree() {
         let data = temp_dir("kill-data");
         let tree = temp_dir("kill-tree");
         let trash = temp_dir("kill-trash");
-        fs::write(tree.join("keep.txt"), b"same").unwrap();
-        fs::write(tree.join("extra.txt"), b"same").unwrap();
+        write_crash_pair(&tree);
         let store = open_store(&data);
         let fs: Arc<dyn FileSystem> = Arc::new(RealFs::with_trash_root(&trash));
         let report = create_dedupe_plan(&store, Arc::clone(&fs), request(&tree)).unwrap();
@@ -380,8 +398,7 @@ fn kill_at_every_step_resumes_to_the_same_tree() {
 fn uninterrupted_tree(tree: &Path, trash: &Path) -> Vec<(String, Vec<u8>)> {
     let data = temp_dir("expect-data");
     let copy = temp_dir("expect-tree");
-    fs::write(copy.join("keep.txt"), b"same").unwrap();
-    fs::write(copy.join("extra.txt"), b"same").unwrap();
+    write_crash_pair(&copy);
     let store = open_store(&data);
     let fs: Arc<dyn FileSystem> = Arc::new(RealFs::with_trash_root(trash));
     let report = create_dedupe_plan(&store, Arc::clone(&fs), request(&copy)).unwrap();

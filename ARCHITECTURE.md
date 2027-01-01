@@ -238,7 +238,7 @@ Hard links that share a device and file identity are one copy, not duplicates. S
 
 Each extra identity becomes a trash or delete change with the keeper path. Commit still refuses to remove a duplicate unless the keeper is confirmed. Permanent delete hashes both copies again. After commit, `history undo` can restore a trashed copy, or restore a permanent delete from the surviving identical file.
 
-Crash tests kill the real `dataman` process before and after every journal write and file change of a small exact-dedupe commit, then resume and match an uninterrupted tree. The CLI commit, undo and dedupe crash tests share a nextest group with one thread.
+Crash tests kill the real `dataman` process before and after every journal write and file change of a small exact-dedupe commit, then resume and match an uninterrupted tree. Those tests pin the two copies' modification times so the oldest-file keeper stays the same across independent trees. The CLI commit, undo and dedupe crash tests share a nextest group with one thread.
 
 Left for later: similarity and previews (PR 13), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19).
 
