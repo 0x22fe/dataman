@@ -1,4 +1,4 @@
-//! Open both databases that live in the data folder.
+//! Open the catalog and journal databases that live in the data folder.
 
 use std::fs;
 use std::path::PathBuf;
@@ -22,6 +22,8 @@ pub enum CatalogHealth {
         /// Damaged catalog path.
         path: PathBuf,
     },
+    /// Catalog was not opened. [`Store::open_journal`] leaves it closed.
+    NotOpened,
 }
 
 /// Opened catalog and journal.
@@ -65,6 +67,36 @@ impl Store {
                 Err(error) => return Err(error),
             };
         let journal = JournalDb::open(data_dir.journal_path(), data_dir.backups_path())?;
+        Self::from_parts(data_dir, catalog, catalog_health, journal, catalog_options)
+    }
+
+    /// Open `journal.db` without opening `catalog.db`.
+    ///
+    /// Plan commit, resume and crash-test relocate use the journal only.
+    /// [`Store::catalog`] stays unavailable until a later [`Store::open`]
+    /// or [`Store::rebuild_catalog`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the journal cannot be opened at all.
+    pub fn open_journal(data_dir: DataDir) -> Result<Self, StoreError> {
+        let journal = JournalDb::open(data_dir.journal_path(), data_dir.backups_path())?;
+        Self::from_parts(
+            data_dir,
+            None,
+            CatalogHealth::NotOpened,
+            journal,
+            CatalogOptions::default(),
+        )
+    }
+
+    fn from_parts(
+        data_dir: DataDir,
+        catalog: Option<CatalogDb>,
+        catalog_health: CatalogHealth,
+        journal: JournalDb,
+        catalog_options: CatalogOptions,
+    ) -> Result<Self, StoreError> {
         let disk_comparison = if journal.open_status().needs_disk_comparison {
             Some(compare_journal_with_disk(&journal)?)
         } else {
@@ -102,7 +134,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::CatalogDamaged`] when the catalog must be rebuilt.
+    /// Returns [`StoreError::CatalogDamaged`] when the catalog must be rebuilt
+    /// or was not opened.
     pub fn catalog(&self) -> Result<&CatalogDb, StoreError> {
         self.catalog
             .as_ref()

@@ -2,14 +2,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
+use std::collections::BTreeMap;
+use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dataman_platform::FileSystem;
 
@@ -20,19 +21,69 @@ fn dataman() -> Command {
     Command::new(env!("CARGO_BIN_EXE_dataman"))
 }
 
-fn isolated_data_home() -> PathBuf {
+/// Isolated CLI home that is deleted when the test finishes with it.
+struct IsolatedHome {
+    path: PathBuf,
+}
+
+impl IsolatedHome {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Deref for IsolatedHome {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for IsolatedHome {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for IsolatedHome {
+    fn drop(&mut self) {
+        remove_tree(&self.path);
+    }
+}
+
+fn test_home_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_TMPDIR") {
+        let dir = PathBuf::from(dir);
+        fs::create_dir_all(&dir).unwrap();
+        return dir;
+    }
+    std::env::temp_dir()
+}
+
+fn isolated_data_home() -> IsolatedHome {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let seq = HOME_SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir =
-        std::env::temp_dir().join(format!("dataman-cli-{}-{nanos}-{seq}", std::process::id()));
+    let dir = test_home_root().join(format!("dataman-cli-{}-{nanos}-{seq}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    IsolatedHome { path: dir }
 }
 
-fn with_data_home(command: &mut Command, home: &PathBuf) {
+fn remove_tree(path: &Path) {
+    for _ in 0..20 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    let _ = fs::remove_dir_all(path);
+}
+
+fn with_data_home(command: &mut Command, home: &Path) {
     command.env("XDG_DATA_HOME", home);
     command.env("HOME", home);
     command.env("LOCALAPPDATA", home);
@@ -42,9 +93,20 @@ fn with_data_home(command: &mut Command, home: &PathBuf) {
 ///
 /// Linux and macOS trash already follow `HOME`. Windows Recycle Bin does not,
 /// so crash tests set `DATAMAN_TEST_TRASH` to a folder under this home.
-fn with_crash_home(command: &mut Command, home: &PathBuf) {
+fn with_crash_home(command: &mut Command, home: &Path) {
     with_data_home(command, home);
     command.env("DATAMAN_TEST_TRASH", home.join("trash"));
+}
+
+#[test]
+fn isolated_home_is_removed_when_dropped() {
+    let path = {
+        let home = isolated_data_home();
+        let path = home.path().to_path_buf();
+        assert!(path.is_dir());
+        path
+    };
+    assert!(!path.exists());
 }
 
 /// Data folder the child process will open for this isolated home.
@@ -611,7 +673,7 @@ fn count_crash_steps() -> usize {
 fn kill_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
-    template: &(PathBuf, String, String, PathBuf),
+    template: &(IsolatedHome, String, String, PathBuf),
 ) -> Result<(), String> {
     let (home, id, digest, tree) = clone_kind_plan(template);
     let mut commit = dataman();
@@ -672,13 +734,113 @@ fn uninterrupted_kind_tree() -> BTreeMap<String, Vec<u8>> {
     snapshot_tree(&tree)
 }
 
-fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_kind_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
         dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
     let tree = home.join("files");
-    fs::create_dir_all(&tree).unwrap();
+    let paths = write_kind_tree(&tree);
+
+    let shown = dataman_engine::create_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::CreatePlanRequest {
+            kind: dataman_model::PlanKind::Organize,
+            groups: Vec::new(),
+            changes: vec![
+                draft(
+                    dataman_model::ChangeKind::CreateFolder,
+                    None,
+                    Some(paths.created),
+                ),
+                draft(
+                    dataman_model::ChangeKind::Rename,
+                    Some(paths.rename_from),
+                    Some(paths.rename_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::AddHardLink,
+                    Some(paths.link_from),
+                    Some(paths.link_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::CopyToVolume,
+                    Some(paths.copy_from),
+                    Some(paths.copy_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::MoveToTrash,
+                    Some(paths.trash_me),
+                    None,
+                ),
+                dataman_engine::PlanChangeDraft {
+                    group: None,
+                    depends_on_sequence: None,
+                    kind: dataman_model::ChangeKind::DeletePermanently,
+                    old_path: Some(paths.extra),
+                    new_path: None,
+                    keeper_path: Some(paths.keeper),
+                    meta_json: None,
+                },
+                draft(
+                    dataman_model::ChangeKind::WritePatch,
+                    Some(paths.patch_from),
+                    Some(paths.patch_to),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveOldName,
+                    Some(paths.old_name),
+                    Some(paths.new_name),
+                ),
+                draft(
+                    dataman_model::ChangeKind::RemoveEmptyFolder,
+                    Some(paths.empty),
+                    None,
+                ),
+            ],
+            allow_application: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&shown.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, shown.id, approved.digest, tree)
+}
+
+/// Paths written for one commit crash-test tree.
+struct KindTree {
+    created: PathBuf,
+    rename_from: PathBuf,
+    rename_to: PathBuf,
+    link_from: PathBuf,
+    link_to: PathBuf,
+    copy_from: PathBuf,
+    copy_to: PathBuf,
+    trash_me: PathBuf,
+    keeper: PathBuf,
+    extra: PathBuf,
+    patch_from: PathBuf,
+    patch_to: PathBuf,
+    old_name: PathBuf,
+    new_name: PathBuf,
+    empty: PathBuf,
+}
+
+fn write_kind_tree(tree: &Path) -> KindTree {
+    fs::create_dir_all(tree).unwrap();
 
     let rename_from = tree.join("rename-old.txt");
     let rename_to = tree.join("rename-new.txt");
@@ -714,164 +876,72 @@ fn prepare_kind_plan() -> (PathBuf, String, String, PathBuf) {
     fs::write(&old_name, b"same-file").unwrap();
     fs::hard_link(&old_name, &new_name).unwrap();
 
-    let shown = dataman_engine::create_plan(
-        &store,
-        &dataman_platform::RealFs::new(),
-        dataman_engine::CreatePlanRequest {
-            kind: dataman_model::PlanKind::Organize,
-            groups: Vec::new(),
-            changes: vec![
-                draft(dataman_model::ChangeKind::CreateFolder, None, Some(created)),
-                draft(
-                    dataman_model::ChangeKind::Rename,
-                    Some(rename_from),
-                    Some(rename_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::AddHardLink,
-                    Some(link_from),
-                    Some(link_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::CopyToVolume,
-                    Some(copy_from),
-                    Some(copy_to),
-                ),
-                draft(dataman_model::ChangeKind::MoveToTrash, Some(trash_me), None),
-                dataman_engine::PlanChangeDraft {
-                    group: None,
-                    depends_on_sequence: None,
-                    kind: dataman_model::ChangeKind::DeletePermanently,
-                    old_path: Some(extra),
-                    new_path: None,
-                    keeper_path: Some(keeper),
-                    meta_json: None,
-                },
-                draft(
-                    dataman_model::ChangeKind::WritePatch,
-                    Some(patch_from),
-                    Some(patch_to),
-                ),
-                draft(
-                    dataman_model::ChangeKind::RemoveOldName,
-                    Some(old_name),
-                    Some(new_name),
-                ),
-                draft(
-                    dataman_model::ChangeKind::RemoveEmptyFolder,
-                    Some(empty),
-                    None,
-                ),
-            ],
-            allow_application: false,
-            watch_folders: false,
-            source: dataman_model::OperationSource::Cli,
-            app_version: "0.1.0".to_string(),
-            extra_config: None,
-            command: None,
-        },
-    )
-    .unwrap();
-    let approved = dataman_engine::approve_plan(
-        &store,
-        Some(&shown.id),
-        dataman_model::ApprovalChannel::Cli,
-        dataman_model::OperationSource::Cli,
-        "0.1.0",
-    )
-    .unwrap();
-    drop(store);
-    (home, shown.id, approved.digest, tree)
+    KindTree {
+        created,
+        rename_from,
+        rename_to,
+        link_from,
+        link_to,
+        copy_from,
+        copy_to,
+        trash_me,
+        keeper,
+        extra,
+        patch_from,
+        patch_to,
+        old_name,
+        new_name,
+        empty,
+    }
 }
 
-/// Copy a prepared crash-test home and point the copied plan at the new paths.
+/// Recreate a prepared crash-test home and point the copied plan at the new paths.
 fn clone_kind_plan(
-    template: &(PathBuf, String, String, PathBuf),
-) -> (PathBuf, String, String, PathBuf) {
+    template: &(IsolatedHome, String, String, PathBuf),
+) -> (IsolatedHome, String, String, PathBuf) {
     let (from_home, id, _digest, _tree) = template;
     let home = isolated_data_home();
-    copy_prepared_home(from_home, &home);
+    let tree = home.join("files");
+    write_kind_tree(&tree);
     let data = expected_data_dir(&home);
-    let store =
-        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let data_dir = dataman_store::DataDir::open_at(&data).unwrap();
+    let from_data = expected_data_dir(from_home);
+    copy_sqlite_file(&from_data.join("journal.db"), &data_dir.journal_path());
+    let catalog = from_data.join("catalog.db");
+    if catalog.is_file() {
+        copy_sqlite_file(&catalog, &data_dir.catalog_path());
+    }
+    let store = dataman_store::Store::open_journal(data_dir).unwrap();
     let approved = dataman_engine::relocate_copied_plan(
         &store,
         &dataman_platform::RealFs::new(),
         dataman_engine::RelocateCopiedPlanRequest {
             plan_id: id.clone(),
-            from_home: from_home.clone(),
-            to_home: home.clone(),
+            from_home: from_home.path().to_path_buf(),
+            to_home: home.path().to_path_buf(),
             source: dataman_model::OperationSource::Cli,
             app_version: "0.1.0".to_string(),
         },
     )
     .unwrap();
     drop(store);
-    (
-        home.clone(),
-        id.clone(),
-        approved.digest,
-        home.join("files"),
-    )
+    (home, id.clone(), approved.digest, tree)
 }
 
-fn copy_prepared_home(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    let mut links = HashMap::new();
-    copy_tree_preserving_links(&from.join("files"), &to.join("files"), &mut links);
-    copy_dir_all(&expected_data_dir(from), &expected_data_dir(to));
-}
-
-fn copy_tree_preserving_links(from: &Path, to: &Path, links: &mut HashMap<Vec<u8>, PathBuf>) {
-    fs::create_dir_all(to).unwrap();
-    let fs_impl = dataman_platform::RealFs::new();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let source = entry.path();
-        let dest = to.join(entry.file_name());
-        let meta = fs_impl.metadata(&source).unwrap();
-        if meta.kind == dataman_platform::FileKind::Directory {
-            copy_tree_preserving_links(&source, &dest, links);
-            continue;
-        }
-        if let Some(file_id) = meta.file_id.as_ref() {
-            let key = file_id.as_bytes().to_vec();
-            if let Some(existing) = links.get(&key) {
-                fs::hard_link(existing, &dest).unwrap();
-                continue;
-            }
-            fs::copy(&source, &dest).unwrap();
-            preserve_mtime(&source, &dest);
-            links.insert(key, dest);
-            continue;
-        }
-        fs::copy(&source, &dest).unwrap();
-        preserve_mtime(&source, &dest);
-    }
-}
-
-fn copy_dir_all(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let source = entry.path();
-        let dest = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir_all(&source, &dest);
-        } else {
-            fs::copy(&source, &dest).unwrap();
+fn copy_sqlite_file(from: &Path, to: &Path) {
+    fs::copy(from, to).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let src = sqlite_sidecar(from, suffix);
+        if src.is_file() {
+            fs::copy(&src, sqlite_sidecar(to, suffix)).unwrap();
         }
     }
 }
 
-fn preserve_mtime(from: &Path, to: &Path) {
-    let modified = fs::metadata(from).unwrap().modified().unwrap();
-    File::options()
-        .write(true)
-        .open(to)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
+fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut sidecar = path.as_os_str().to_os_string();
+    sidecar.push(suffix);
+    PathBuf::from(sidecar)
 }
 
 fn draft(
@@ -891,7 +961,7 @@ fn draft(
 }
 
 fn resume_killed_plan(
-    home: &PathBuf,
+    home: &Path,
     id: &str,
     digest: &str,
     expected: &BTreeMap<String, Vec<u8>>,
@@ -1087,7 +1157,7 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
     }
 }
 
-fn prepare_committed_rename() -> (PathBuf, i64, PathBuf, PathBuf, PathBuf) {
+fn prepare_committed_rename() -> (IsolatedHome, i64, PathBuf, PathBuf, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
@@ -1150,7 +1220,7 @@ fn prepare_committed_rename() -> (PathBuf, i64, PathBuf, PathBuf, PathBuf) {
 
 fn commit_operation_id(home: &Path) -> i64 {
     let mut history = dataman();
-    with_data_home(&mut history, &home.to_path_buf());
+    with_data_home(&mut history, home);
     let output = history
         .args(["--json", "history", "--all", "--command", "commit"])
         .output()
@@ -1165,7 +1235,7 @@ fn commit_operation_id(home: &Path) -> i64 {
         .expect("commit operation")
 }
 
-fn prepare_undo_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_undo_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =
@@ -1554,7 +1624,7 @@ fn set_mtime(path: &Path, secs: u64) {
         .unwrap();
 }
 
-fn prepare_dedupe_plan() -> (PathBuf, String, String, PathBuf) {
+fn prepare_dedupe_plan() -> (IsolatedHome, String, String, PathBuf) {
     let home = isolated_data_home();
     let data = expected_data_dir(&home);
     let store =

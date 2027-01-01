@@ -426,6 +426,31 @@ fn damaged_catalog_is_reported_and_can_be_rebuilt() {
 }
 
 #[test]
+fn open_journal_leaves_the_catalog_closed() {
+    let dir = temp_dir("journal-only");
+    let data = DataDir::open_at(&dir).unwrap();
+    let catalog_path = data.catalog_path();
+    let store = Store::open_journal(data).unwrap();
+    assert_eq!(store.catalog_health(), &CatalogHealth::NotOpened);
+    assert!(store.catalog().is_err());
+    assert!(!catalog_path.exists());
+    store
+        .journal()
+        .start_operation(OperationStart {
+            command: OperationCommand::Commit,
+            source: OperationSource::Cli,
+            mcp_access: None,
+            parent_id: None,
+            resumes_id: None,
+            undoes_id: None,
+            plan_id: None,
+            settings_json: "{}".to_string(),
+            app_version: "0.1.0".to_string(),
+        })
+        .unwrap();
+}
+
+#[test]
 fn damaged_journal_is_kept_and_the_last_backup_is_restored() {
     let dir = temp_dir("journal-damage");
     let operation_id;
