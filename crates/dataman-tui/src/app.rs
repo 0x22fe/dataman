@@ -202,6 +202,8 @@ pub struct DedupeAnswers {
     pub removal: String,
     /// Allow application files.
     pub allow_application: bool,
+    /// Also find near-duplicates.
+    pub near: bool,
 }
 
 impl Default for DedupeAnswers {
@@ -211,6 +213,7 @@ impl Default for DedupeAnswers {
             types: String::new(),
             removal: "trash".to_string(),
             allow_application: false,
+            near: false,
         }
     }
 }
@@ -580,7 +583,9 @@ impl App {
                 }
             }
             DedupeStep::Mode => {
-                if key == "enter" {
+                if key == "space" {
+                    self.dedupe.near = !self.dedupe.near;
+                } else if key == "enter" {
                     self.dedupe_step = self.dedupe_step.next();
                 }
             }
@@ -623,6 +628,7 @@ impl App {
                             types,
                             removal: self.dedupe.removal.clone(),
                             allow_application: self.dedupe.allow_application,
+                            near: self.dedupe.near,
                         }),
                     );
                 }

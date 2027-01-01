@@ -597,8 +597,9 @@ fn dedupe_wizard_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<L
         }
         DedupeStep::Mode => {
             lines.push(plain(app.locale.text("tui-dedupe-mode"), theme, width));
+            let mark = if app.dedupe.near { "[x]" } else { "[ ]" };
             lines.push(plain(
-                app.locale.text("tui-dedupe-near-later"),
+                format!("{mark} {}", app.locale.text("tui-dedupe-near")),
                 theme,
                 width,
             ));
@@ -688,6 +689,9 @@ fn dedupe_review_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<L
                     app.locale.text("dedupe-remove")
                 };
                 lines.push(plain(format!("  {action} {name}"), theme, width));
+            }
+            for line in &set.preview {
+                lines.push(plain(format!("  {line}"), theme, width));
             }
         }
     }

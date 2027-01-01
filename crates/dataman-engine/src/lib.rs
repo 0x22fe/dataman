@@ -1,4 +1,4 @@
-//! Engine for catalog, devices, stats, find, history, plans, undo and exact dedupe.
+//! Engine for catalog, devices, stats, find, history, plans, undo, exact dedupe and near-duplicates.
 //!
 //! Front ends call this crate. They do not open databases or touch user files.
 //! Cataloging lists names and metadata first, then reads each file once.
@@ -20,6 +20,7 @@ mod glob;
 mod history;
 mod home;
 mod lock;
+mod near;
 mod plan;
 mod session;
 mod size;

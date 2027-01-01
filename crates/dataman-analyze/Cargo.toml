@@ -1,6 +1,6 @@
 [package]
 name = "dataman-analyze"
-description = "Single-pass file reader, hashing, file types, and raw similarity"
+description = "Single-pass file reader, hashing, file types, and similarity"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,11 +11,29 @@ publish.workspace = true
 [dependencies]
 dataman-model = { path = "../dataman-model", version = "0.1.0" }
 dataman-platform = { path = "../dataman-platform", version = "0.1.0" }
+claxon.workspace = true
 flate2.workspace = true
+heifer = { workspace = true, optional = true }
+heif-oxide = { workspace = true, optional = true }
+hound.workspace = true
+image.workspace = true
 infer.workspace = true
+lopdf.workspace = true
+rusty-chromaprint.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tlsh2.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+heifer = { workspace = true, default-features = false, features = ["heic", "encoder"] }
+hound.workspace = true
+image.workspace = true
+
+[features]
+default = ["heic"]
+heic = ["dep:heifer", "dep:heif-oxide"]
 
 [lints]
 workspace = true

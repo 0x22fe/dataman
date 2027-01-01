@@ -20,5 +20,9 @@ sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[features]
+default = ["heic"]
+heic = ["dataman-analyze/heic", "dataman-worker/heic"]
+
 [lints]
 workspace = true

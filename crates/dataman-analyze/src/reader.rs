@@ -183,6 +183,12 @@ pub fn analyze_file(
     })
 }
 
+/// Coarse kind from a MIME type.
+#[must_use]
+pub fn classify_mime(mime: Option<&str>) -> FileKindGuess {
+    classify(mime)
+}
+
 fn classify(mime: Option<&str>) -> FileKindGuess {
     let Some(mime) = mime else {
         return FileKindGuess::Other;

@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 12: exact dedupe. Byte-identical files become a saved plan. Disk files stay unchanged until that plan is approved and committed.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 13: near-duplicates for images, including HEIC, audio, text and documents, with previews and diffs. Exact copies still become a saved plan. Disk files stay unchanged until that plan is approved and committed.
 
 ## Current state
 
@@ -12,11 +12,11 @@ The workspace contains:
 |---|---|
 | `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find`, `deduplicate`, `history`, `history undo` and `plan list|show|edit|approve|commit|pause|resume|abandon` call the engine. With no arguments it opens the TUI when stdin and stdout are terminals. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
 | `crates/dataman-tui` | Screens and wizards. Home, catalog wizard, deduplicate wizard and review, progress, stats, history, undo preview, plans, help and the resume offer. No access to files or databases. The UI thread only handles input and draws. |
-| `crates/dataman-engine` | Catalog, device listing, stats, find, history, undo, exact dedupe and the plan engine. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. A background session takes TUI commands from a bounded queue and publishes one progress slot. Stats and find read the catalog. History, undo, dedupe and plans read and write `journal.db`. Wizard answers are saved in `journal.db`. |
+| `crates/dataman-engine` | Catalog, device listing, stats, find, history, undo, exact and near dedupe, and the plan engine. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file and stores type-specific hashes from the kept bytes. A background session takes TUI commands from a bounded queue and publishes one progress slot. Stats and find read the catalog. History, undo, dedupe and plans read and write `journal.db`. Wizard answers are saved in `journal.db`. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. Catalog writes now include scan roots, directories, entries, content rows and resume queries. Journal writes now include plans, groups, file changes, approvals and stages. |
 | `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, copy, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, folder watching, process liveness, immediate process abort for crash tests, and fault injection. Metadata includes `ctime_ns` on Unix and `allocated` bytes really used on disk. The only crate that may use `unsafe`. |
-| `crates/dataman-analyze` | Single-pass reader: SHA-256, entropy, header, file type, compression samples, and TLSH on the first 16 MB. |
+| `crates/dataman-analyze` | Single-pass reader: SHA-256, entropy, header, file type, compression samples, and TLSH on the first 16 MB. Type hashes: PDQ for images, Chromaprint for WAV and FLAC, MinHash for text and documents. HEIC decoding sits behind a small interface. |
 | `crates/dataman-worker` | One queue per device, thread pools, cancellation, progress, and stuck-read handling. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
 | `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
@@ -230,9 +230,13 @@ A whole command, one group, or single files can be undone. Later operations that
 
 Rename, hard link, copy across volumes, trash, create folder, remove empty folder and write patch can be reversed. Permanent deletion and emptied trash can be undone only when an identical copy remains; the copy restores the name, dates and permissions. Drive-not-connected files stay undoable for later. After a crash, resume of an undo commit matches an uninterrupted run. Crash tests kill the real `dataman` process before and after every journal write and file change of a small rename-and-trash undo. The CLI commit and undo crash tests run one at a time. Setup for the undo crash test creates, commits and approves in process; each counted step still kills the real `dataman` undo commit, resumes, and matches an uninterrupted CLI run.
 
-## Exact dedupe
+## Exact and near dedupe
 
-`dataman deduplicate [PATH]...` refreshes the catalog unless `--use-existing-catalog` is set, finds byte-identical files, and saves a plan of kind `deduplicate`. It does not change disk files. `--near` is rejected: near-duplicates land in PR 13. `--types` keeps MIME types or prefixes. `--remove trash|delete` chooses how extra copies leave. `--delete-all` needs `--confirm-delete-all`. `--allow-application` lets application files be changed.
+`dataman deduplicate [PATH]...` refreshes the catalog unless `--use-existing-catalog` is set, finds byte-identical files, and saves a plan of kind `deduplicate`. It does not change disk files. `--near` also finds near-duplicates. `--types` keeps MIME types or prefixes. `--remove trash|delete` chooses how extra copies leave. `--delete-all` needs `--confirm-delete-all`. `--allow-application` lets application files be changed.
+
+Near-duplicates need two agreeing signals: the type-specific hash plus dimensions, duration, character count or raw similarity. Comparison stays inside one type and a similar size. Sets are built around one keeper, so a file joins a set only when it matches that keeper. A match between A and B and between B and C does not put A with C unless A also matches the keeper. Near-duplicate sets are listed with a preview and, for text, a diff. Every copy is kept: patches land in PR 14. Photos and audio therefore suggest no removal. Sensitive files are never previewed. Video stays for PR 22.
+
+PDQ match limit is 31 and quality below 50 is skipped. Chromaprint covers WAV and FLAC. MinHash overlap of 0.8 is the text limit. HEIC is decoded to pixels and hashed like any other picture. The default decoder is heifer; heif-oxide is the fallback. `--no-default-features` leaves HEIC out. Damaged HEIC returns an error and does not crash.
 
 Hard links that share a device and file identity are one copy, not duplicates. Symlinks are never followed. Online-only cloud files stay metadata only and are never opened. Empty files are listed separately and are never treated as duplicates. Sensitive files, system files, and copies that all sit inside a project folder are kept. Application files stay unless `--allow-application` is set. The keeper is chosen in this order: inside a project folder, outside Downloads, Desktop and temp folders, no `copy` or `(1)` in the name, then oldest.
 
@@ -240,7 +244,7 @@ Each extra identity becomes a trash or delete change with the keeper path. Commi
 
 Crash tests kill the real `dataman` process before and after every journal write and file change of a small exact-dedupe commit, then resume and match an uninterrupted tree. Those tests pin the two copies' modification times so the oldest-file keeper stays the same across independent trees. The CLI commit, undo and dedupe crash tests share a nextest group with one thread.
 
-Left for later: similarity and previews (PR 13), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19).
+Left for later: patches (PR 14), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19), video (PR 22).
 
 ## Plan engine
 
@@ -277,7 +281,7 @@ crates/
   dataman/            the binary: CLI parsing, starts TUI or MCP
   dataman-tui/        screens and wizards; no access to files or databases
   dataman-mcp/        MCP server (the only tokio user)
-  dataman-engine/     catalog, devices, stats, find, history, undo, exact dedupe and the plan engine now; later similarity, organize, consolidate, classifiers
+  dataman-engine/     catalog, devices, stats, find, history, undo, exact and near dedupe, and the plan engine now; later organize, consolidate, classifiers
   dataman-worker/     queues per device, thread pools, cancellation, progress
   dataman-analyze/    single-pass reader, hashing, file types, similarity, archives, patches
   dataman-store/      SQLite databases, JSON config, secrets

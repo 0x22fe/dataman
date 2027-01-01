@@ -31,6 +31,8 @@ pub struct UiDedupeRequest {
     pub removal: String,
     /// Allow application files.
     pub allow_application: bool,
+    /// Also find near-duplicates.
+    pub near: bool,
 }
 
 /// Catalog wizard answers sent to the host.
@@ -288,6 +290,8 @@ pub struct UiDedupeSet {
     pub kept: Vec<bool>,
     /// Keep all.
     pub keep_all: bool,
+    /// Preview and diff lines.
+    pub preview: Vec<String>,
 }
 
 /// Dedupe plan snapshot.

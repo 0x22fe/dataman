@@ -1385,19 +1385,35 @@ fn french_deduplicate_output_is_translated() {
 }
 
 #[test]
-fn near_deduplicate_is_rejected() {
+fn near_deduplicate_finds_edited_text() {
     let home = isolated_data_home();
+    let tree = home.join("near-tree");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(
+        tree.join("note.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu",
+    )
+    .unwrap();
+    fs::write(
+        tree.join("note-edit.txt"),
+        b"alpha beta gamma delta epsilon zeta eta theta iota kappa lambda nu",
+    )
+    .unwrap();
     let mut dedupe = dataman();
     with_data_home(&mut dedupe, &home);
     let output = dedupe
-        .args(["deduplicate", "--near"])
+        .args(["deduplicate", "--near", tree.to_str().unwrap()])
         .output()
         .expect("near");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("Near-duplicate") || stderr.contains("near"),
-        "{stderr}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Near-duplicates") || stdout.contains("note"),
+        "{stdout}"
     );
 }
 

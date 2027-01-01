@@ -14,6 +14,7 @@
 mod catalog;
 mod catalog_index;
 mod catalog_query;
+mod catalog_similarity;
 mod data_dir;
 mod error;
 mod journal;
@@ -35,6 +36,9 @@ pub use catalog_index::{
     ScanRootRow, ScanRow, ScanUpdate, SnapshotFile, StoredEntry,
 };
 pub use catalog_query::{CatalogFile, CatalogFolder, CatalogIssue, SimilarPairRow};
+pub use catalog_similarity::{
+    PendingTypeHash, SimilarPairInsert, SimilarityInsert, SimilarityRow, TypeHashUpdate,
+};
 pub use data_dir::{DataDir, DataDirError};
 pub use error::StoreError;
 pub use journal::{
