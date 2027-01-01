@@ -40,6 +40,7 @@ pub fn run() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     fs::write(&readme, format!("{original_readme}\n")).map_err(|error| error.to_string())?;
     git(&clone, &["add", "README.md"])?;
+    eprintln!("hook self-test: unstaged breakage is ignored");
     commit_must_succeed(&clone, "hook self-test: unstaged breakage is ignored")?;
     git(&clone, &["reset", "--hard", "HEAD~1"])?;
     fs::write(&readme, original_readme).map_err(|error| error.to_string())?;
@@ -51,6 +52,7 @@ pub fn run() -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     git(&clone, &["add", "crates/dataman/src/main.rs"])?;
+    eprintln!("hook self-test: staged breakage must fail");
     commit_must_fail(&clone, "hook self-test: staged breakage must fail")?;
 
     let _ = fs::remove_dir_all(&clone);

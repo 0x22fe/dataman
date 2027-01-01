@@ -20,7 +20,7 @@ The workspace contains:
 | `crates/dataman-worker` | One queue per device, thread pools, cancellation, progress, and stuck-read handling. |
 | `crates/dataman-log` | JSON-lines log writer, gzip rotation, crash reports, secret redaction, and log export. |
 | `crates/dataman-locale` | Fluent text in English, French and Spanish, plus number and date formats. |
-| `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. |
+| `xtask` | Developer tasks: `setup`, `hook`, `check` and `verify-hook`. Translation checks now compare the three Fluent files. Captured commands read stdout and stderr while the child runs, keep the deadline until that output is collected, and stop leftover descendants. |
 
 Toolchain: Rust 1.101.0, edition 2024, pinned in `rust-toolchain.toml`.
 
@@ -328,6 +328,8 @@ The hook therefore tests exactly what is being committed, not unfinished edits l
 Linux and macOS need the hook's executable bit, which is stored in the repository. On Windows, Git's bundled shell runs the hook.
 
 `cargo xtask verify-hook` clones the repository into a temporary folder, so that clone starts with an empty `target/hook-target`. After `dataman-tui` added ratatui and crossterm, a cold Windows compile of that directory no longer fits in the five-minute hook limit. The self-test therefore compiles the clone's staged snapshot into `target/hook-target` first, using the same paths the hook uses. The timed hook still runs format, Clippy, the full build, nextest and doc tests. The five-minute limit is unchanged.
+
+The later self-test commits capture the hook output. `cargo-nextest` and each test run in their own process groups, and nextest holds the captured stderr pipe. The capture therefore reads those pipes while the commit runs, and after the commit exits it stops leftover descendants so a pipe held by nextest cannot stall the self-test. The deadline still applies while that output is collected.
 
 ## CI
 
