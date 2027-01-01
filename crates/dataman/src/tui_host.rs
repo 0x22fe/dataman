@@ -10,8 +10,9 @@ use dataman_model::{DeviceClass, OperationSource, RecurseArchives};
 use dataman_platform::FileSystem;
 use dataman_store::Store;
 use dataman_tui::{
-    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryLine, UiHome, UiPlanLine,
-    UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine, UiStuck, UiStuckChoice,
+    UiBackend, UiBusy, UiCatalogRequest, UiCommand, UiDevice, UiHistoryFile, UiHistoryLine,
+    UiHistoryShow, UiHome, UiPlanLine, UiPlanShow, UiProgress, UiSnapshot, UiStats, UiStatsLine,
+    UiStuck, UiStuckChoice,
 };
 use dataman_worker::StuckChoice;
 
@@ -86,6 +87,8 @@ fn map_command(command: UiCommand) -> SessionCommand {
         },
         UiCommand::LoadStats => SessionCommand::LoadStats,
         UiCommand::LoadHistory => SessionCommand::LoadHistory,
+        UiCommand::ShowHistory { id } => SessionCommand::ShowHistory { id },
+        UiCommand::CreateUndoPlan { id } => SessionCommand::CreateUndoPlan { id },
         UiCommand::LoadPlans => SessionCommand::LoadPlans,
         UiCommand::ApprovePlan { id } => SessionCommand::ApprovePlan { id },
         UiCommand::ShowPlan { id } => SessionCommand::ShowPlan { id },
@@ -222,6 +225,22 @@ fn map_snapshot(snapshot: SessionSnapshot) -> UiSnapshot {
                     .collect()
             })
             .unwrap_or_default(),
+        history_show: snapshot.history_show.map(|report| UiHistoryShow {
+            id: report.id,
+            command: report.command,
+            files_changed: report.files_changed,
+            files_undone: report.files_undone,
+            files: report
+                .files
+                .into_iter()
+                .map(|file| UiHistoryFile {
+                    kind: file.kind,
+                    path: file.new_path.or(file.old_path).unwrap_or_default(),
+                    undo_state: file.undo_state,
+                })
+                .collect(),
+            undo_plan_id: snapshot.undo_plan.as_ref().map(|plan| plan.plan.id.clone()),
+        }),
         error: snapshot.error,
         busy: snapshot.busy,
         catalog_running: snapshot.catalog_running,

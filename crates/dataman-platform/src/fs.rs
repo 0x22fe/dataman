@@ -200,4 +200,24 @@ pub trait FileSystem: Send + Sync {
     fn free_bytes(&self, path: &Path) -> Result<Option<u64>, PlatformError> {
         Ok(self.device_for_path(path)?.free_bytes)
     }
+
+    /// Set the modified time of `path`. Undo uses this after restoring a copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError`] when the time cannot be set.
+    fn set_mtime(&self, path: &Path, mtime_ns: i128) -> Result<(), PlatformError> {
+        let _ = (path, mtime_ns);
+        Ok(())
+    }
+
+    /// Set Unix mode bits of `path`. No-op on platforms without mode bits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlatformError`] when the mode cannot be set.
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), PlatformError> {
+        let _ = (path, mode);
+        Ok(())
+    }
 }

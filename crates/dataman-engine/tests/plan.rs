@@ -63,11 +63,14 @@ fn make_rename_plan(store: &Store, tree: &Path) -> (String, String, PathBuf, Pat
                 old_path: Some(from.clone()),
                 new_path: Some(to.clone()),
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: true,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -102,11 +105,14 @@ fn commit_without_approval_is_refused() {
                 old_path: Some(from.clone()),
                 new_path: Some(tree.join("b.txt")),
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: false,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -260,6 +266,7 @@ fn build_kind_plan(
                     old_path: Some(from),
                     new_path: Some(to),
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -281,6 +288,7 @@ fn build_kind_plan(
                     old_path: Some(from),
                     new_path: Some(to),
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert_eq!(fs::read(&from_check).unwrap(), b"link-me");
@@ -302,6 +310,7 @@ fn build_kind_plan(
                     old_path: Some(from),
                     new_path: Some(to),
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -321,6 +330,7 @@ fn build_kind_plan(
                     old_path: Some(from),
                     new_path: None,
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(!from_check.exists());
@@ -342,6 +352,7 @@ fn build_kind_plan(
                     old_path: Some(extra),
                     new_path: None,
                     keeper_path: Some(keeper),
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(keeper_check.exists());
@@ -360,6 +371,7 @@ fn build_kind_plan(
                     old_path: None,
                     new_path: Some(folder),
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(folder_check.is_dir());
@@ -378,6 +390,7 @@ fn build_kind_plan(
                     old_path: Some(folder),
                     new_path: None,
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(!folder_check.exists());
@@ -398,6 +411,7 @@ fn build_kind_plan(
                     old_path: Some(from),
                     new_path: Some(to),
                     keeper_path: None,
+                    meta_json: None,
                 }],
                 Box::new(move || {
                     assert!(from_check.exists());
@@ -405,7 +419,9 @@ fn build_kind_plan(
                 }) as Box<dyn Fn()>,
             )
         }
-        ChangeKind::RemoveOldName => unreachable!(),
+        ChangeKind::RemoveOldName | ChangeKind::RestoreFromTrash | ChangeKind::RestoreCopy => {
+            unreachable!()
+        }
     };
     let shown = create_plan(
         store,
@@ -418,6 +434,8 @@ fn build_kind_plan(
             watch_folders: false,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -457,6 +475,7 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
                     old_path: Some(a.clone()),
                     new_path: Some(a2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -465,12 +484,15 @@ fn watch_holds_back_an_edited_file_and_runs_the_rest() {
                     old_path: Some(b.clone()),
                     new_path: Some(b2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
             ],
             allow_application: false,
             watch_folders: true,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -524,6 +546,7 @@ fn watch_holds_back_a_moved_file_and_runs_the_rest() {
                     old_path: Some(a.clone()),
                     new_path: Some(a2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -532,12 +555,15 @@ fn watch_holds_back_a_moved_file_and_runs_the_rest() {
                     old_path: Some(b.clone()),
                     new_path: Some(b2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
             ],
             allow_application: false,
             watch_folders: true,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -592,6 +618,7 @@ fn watch_holds_back_a_deleted_file_and_runs_the_rest() {
                     old_path: Some(a.clone()),
                     new_path: Some(a2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
                 PlanChangeDraft {
                     group: None,
@@ -600,12 +627,15 @@ fn watch_holds_back_a_deleted_file_and_runs_the_rest() {
                     old_path: Some(b.clone()),
                     new_path: Some(b2.clone()),
                     keeper_path: None,
+                    meta_json: None,
                 },
             ],
             allow_application: false,
             watch_folders: true,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -751,11 +781,14 @@ fn keeper_must_be_confirmed_before_delete() {
                 old_path: Some(extra.clone()),
                 new_path: None,
                 keeper_path: Some(keeper.clone()),
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: false,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();
@@ -796,11 +829,14 @@ fn system_files_are_never_changed() {
                 old_path: Some(PathBuf::from("/etc/passwd")),
                 new_path: Some(PathBuf::from("/tmp/passwd")),
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: false,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap_err();
@@ -844,11 +880,14 @@ fn remove_old_name_requires_the_new_name() {
                 old_path: Some(from.clone()),
                 new_path: Some(to.clone()),
                 keeper_path: None,
+                meta_json: None,
             }],
             allow_application: false,
             watch_folders: false,
             source: OperationSource::Cli,
             app_version: "0.1.0".to_string(),
+            extra_config: None,
+            command: None,
         },
     )
     .unwrap();

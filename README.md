@@ -53,7 +53,7 @@ dataman history --all
 dataman history show 1
 ```
 
-`stats` reads the catalog and reports counts, sizes, space really used, breakdowns, largest files and folders, coverage and errors. Duplicate savings come from hashes already stored. Compression savings are an estimate. `find` searches cataloged names. `history` lists changing operations; `--all` includes catalog, stats, find and other read-only runs. `history undo` and `history prune` are not available yet.
+`stats` reads the catalog and reports counts, sizes, space really used, breakdowns, largest files and folders, coverage and errors. Duplicate savings come from hashes already stored. Compression savings are an estimate. `find` searches cataloged names. `history` lists changing operations; `--all` includes catalog, stats, find and other read-only runs. `history undo` creates a plan that reverses a command, a group or single files. `history prune` is not available yet.
 
 ```text
 dataman plan list
@@ -72,7 +72,14 @@ The TUI home screen also opens Stats, History and Plans. Later pull requests add
 
 ## History and undo
 
-Every operation is recorded in the history database, and each file change is a linked row. `dataman history` lists them. `dataman history undo` will reverse a command, a group or single files when that is still possible; undo lands in a later pull request.
+Every operation is recorded in the history database, and each file change is a linked row. `dataman history` lists them. `dataman history undo ID` creates a plan. Approve and commit that plan to reverse the command. `--group` and `--file` undo part of it. If the disk changed since, dataman skips or restores beside a clash and never overwrites. Permanent deletes and emptied trash can be undone only when an identical copy remains.
+
+```text
+dataman history undo ID
+dataman history undo ID --group 1 --file PATH
+dataman plan approve PLAN
+dataman plan commit PLAN --approve-digest DIGEST
+```
 
 ## MCP
 

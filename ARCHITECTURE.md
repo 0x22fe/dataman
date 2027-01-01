@@ -2,7 +2,7 @@
 
 dataman catalogs files, finds duplicates and reorganizes folders. It will run as a TUI by default, as a CLI, or as a local MCP server. This document is the living specification of the repository. Update it whenever the code changes.
 
-The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 10: the plan, approve, commit and resume engine, with crash recovery and folder watching during a plan.
+The approved build sequence is in `docs/IMPLEMENTATION_PLAN.md`. This revision is PR 11: undo by command, group and file, planned and committed through the plan engine.
 
 ## Current state
 
@@ -10,9 +10,9 @@ The workspace contains:
 
 | Crate | Role now |
 |---|---|
-| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find`, read-only `history` and `plan list|show|edit|approve|commit|pause|resume|abandon` call the engine. With no arguments it opens the TUI when stdin and stdout are terminals. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
-| `crates/dataman-tui` | Screens and wizards. Home, catalog wizard, progress, stats, history, plans, help and the resume offer. No access to files or databases. The UI thread only handles input and draws. |
-| `crates/dataman-engine` | Catalog, device listing, stats, find, read-only history and the plan engine. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. A background session takes TUI commands from a bounded queue and publishes one progress slot. Stats and find read the catalog. History and plans read and write `journal.db`. Wizard answers are saved in `journal.db`. |
+| `crates/dataman` | The `dataman` binary and a small library crate. `--version` and `--help` work and stay in English. `--lang` chooses English, French or Spanish. `--json` writes English JSON. `dataman catalog`, `devices`, `stats`, `find`, `history`, `history undo` and `plan list|show|edit|approve|commit|pause|resume|abandon` call the engine. With no arguments it opens the TUI when stdin and stdout are terminals. CLI tests isolate that folder with `HOME`, `XDG_DATA_HOME` and `LOCALAPPDATA`, then look for `catalog.db` at the OS path: `$XDG_DATA_HOME/dataman` on Linux, `$HOME/Library/Application Support/dataman` on macOS, and `%LOCALAPPDATA%\dataman` on Windows. |
+| `crates/dataman-tui` | Screens and wizards. Home, catalog wizard, progress, stats, history, undo preview, plans, help and the resume offer. No access to files or databases. The UI thread only handles input and draws. |
+| `crates/dataman-engine` | Catalog, device listing, stats, find, history, undo and the plan engine. Front ends call this crate. Catalog lists names and metadata, then reads contents once per file. A background session takes TUI commands from a bounded queue and publishes one progress slot. Stats and find read the catalog. History, undo and plans read and write `journal.db`. Wizard answers are saved in `journal.db`. |
 | `crates/dataman-model` | Shared types, exact path handling, and `SecretString`. No I/O. |
 | `crates/dataman-store` | OS data folder, versioned JSON files, published JSON Schemas, `catalog.db` and `journal.db`. Secrets encryption is not in this revision. Catalog writes now include scan roots, directories, entries, content rows and resume queries. Journal writes now include plans, groups, file changes, approvals and stages. |
 | `crates/dataman-platform` | Devices, file identity, sequential file reads, no-overwrite rename, hard links, copy, trash, cloud placeholders, data-folder exclusion, spinning-disk detection, folder watching, process liveness, immediate process abort for crash tests, and fault injection. Metadata includes `ctime_ns` on Unix and `allocated` bytes really used on disk. The only crate that may use `unsafe`. |
@@ -183,7 +183,7 @@ A segfault handler needs `unsafe`, which only `dataman-platform` may use. Crash 
 `dataman-locale` embeds one Fluent file per language, `i18n/<lang>/dataman-locale.ftl`, through i18n-embed 0.16. Adding a language means adding one text file and its name.
 
 - Choice: `--lang`, then `ui.language`, then the system language, then English. `fr-CA` uses French.
-- Translated: readable CLI output and the TUI, including the database warnings, the worker messages for busy, waiting, stuck-read choices, cancel and timeout, and the catalog, device, stats, history and plan messages.
+- Translated: readable CLI output and the TUI, including the database warnings, the worker messages for busy, waiting, stuck-read choices, cancel and timeout, and the catalog, device, stats, history, undo and plan messages.
 - Always English: command names, `--help`, `--version`, JSON, logs and MCP.
 - Plurals, numbers and dates follow the language. Yes and no also accept `o` and `s`.
 - A missing English file or an empty English catalog fails the `dataman-locale` build.
@@ -216,17 +216,25 @@ Coverage reports the latest scan, analysis states, and issues from that scan.
 
 `dataman find [QUERY] [--mime M] [--larger SIZE] [--sensitive]` searches present regular files. `QUERY` is a case-insensitive path fragment. `--mime` accepts a full type or `type/*`. `--larger` keeps files strictly larger than the given size. `--sensitive` keeps files marked as a private key, credentials, a locked archive, or marked by the user.
 
-`dataman history [--all] [--command NAME] [--path PATH] [--since DATE]` lists operations newest first. Read-only operations stay hidden unless `--all`. `dataman history show ID [--files] [--failed]` shows settings, totals, errors and, when asked, file changes. `history undo` and `history prune` are rejected as not yet available.
+`dataman history [--all] [--command NAME] [--path PATH] [--since DATE]` lists operations newest first. Read-only operations stay hidden unless `--all`. `dataman history show ID [--files] [--failed]` shows settings, totals, errors, how many files were undone, and, when asked, file changes. `dataman history undo ID [--group N]... [--file PATH]...` creates a saved undo plan. `--on-clash skip|rename` chooses what happens when the original path is occupied. `--no-later` leaves later operations out. `history prune` is rejected as not yet available.
 
 `--json` writes English JSON. Progress goes to stderr. `NO_COLOR` is respected; this revision does not emit colour. Exit codes: 0 success, 1 error, 2 bad usage, 3 finished with some files skipped, 4 needs attention, 5 needs approval, 130 interrupted.
 
-Every stats, find and history run, including a rejected undo or prune, is one `operation` row in `journal.db`. If the journal cannot start a read-only command, the command continues with a warning.
+Every stats, find and history run, including a rejected prune, is one `operation` row in `journal.db`. If the journal cannot start a read-only command, the command continues with a warning.
 
-Left for later: undo (PR 11), exact dedupe (PR 12), similarity and previews (PR 13), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19).
+## Undo
+
+Undo never changes the disk by itself. `history undo` builds a plan of kind `undo`. The user reviews it, approves it, and commits it through the same plan engine. The undo gets its own history entry, so an undo can itself be undone.
+
+A whole command, one group, or single files can be undone. Later operations that changed the same files are added first and marked. Each file is shown as ready, needing a choice, or not possible. An edited file is moved back with the edits. A file moved outside dataman is found by identity, then by hash. The engine never overwrites: a clash is skipped, or the file is restored beside the occupying name. A folder that gained other files is kept.
+
+Rename, hard link, copy across volumes, trash, create folder, remove empty folder and write patch can be reversed. Permanent deletion and emptied trash can be undone only when an identical copy remains; the copy restores the name, dates and permissions. Drive-not-connected files stay undoable for later. After a crash, resume of an undo commit matches an uninterrupted run. Crash tests kill the real `dataman` process before and after every journal write and file change of a small rename-and-trash undo.
+
+Left for later: exact dedupe (PR 12), similarity and previews (PR 13), organize (PR 15), live catalog (PR 21), reading inside archives (PR 18), consolidate (PR 19).
 
 ## Plan engine
 
-One engine owns plan, review, approve, commit, pause, resume and abandon. Tests and later wizards create a plan with explicit changes. This revision does not ship `deduplicate`, `organize`, `consolidate`, `patch` or `undo` as user features. The engine can still commit rename, hard link, copy across volumes, trash, permanent delete, create folder, remove empty folder, remove old name and write patch, so later pull requests can use it.
+One engine owns plan, review, approve, commit, pause, resume and abandon. Tests and later wizards create a plan with explicit changes. This revision ships `history undo` as a user feature. It does not ship `deduplicate`, `organize`, `consolidate` or `patch`. The engine can commit rename, hard link, copy across volumes, trash, permanent delete, create folder, remove empty folder, remove old name, write patch, restore from trash and restore copy.
 
 Approval stores a SHA-256 digest of the exact plan: id, revision, kind, config, and each change's sequence, kind, rejected flag, paths, identity, size, times, hash, keeper and dependency. Any later edit bumps the revision and cancels unused approvals. Out-of-date and waiting flags other than rejected are left out of the digest, so one changed file does not cancel approval of the rest.
 
@@ -240,7 +248,7 @@ Every plan operation is one `operation` row in `journal.db`. Exit codes: 0 succe
 
 ## TUI
 
-`dataman` with no arguments opens the TUI. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats, History and Plans, plus unfinished work and catalog age. Deduplicate, Organize and Consolidate are shown as unavailable. Plans lists saved plans; `a` or Enter approves the selected plan. Deduplicate, organize and undo wizards are not in this revision. Every screen has key hints, `?` for help and `Esc` to go back. The mouse is optional. Light, dark and 16-colour themes use one accent colour. Selection, unavailability and errors also use markers such as `>`, `[unavailable]` and `!`, so meaning is never carried by colour alone. Control characters in names are escaped. The layout works from 80 by 24.
+`dataman` with no arguments opens the TUI. Home lists Catalog, Deduplicate, Organize, Consolidate, Stats, History and Plans, plus unfinished work and catalog age. Deduplicate, Organize and Consolidate are shown as unavailable. History lists operations; Enter opens one, and `U` creates an undo plan. Plans lists saved plans; `a` or Enter approves the selected plan. Deduplicate and organize wizards are not in this revision. Every screen has key hints, `?` for help and `Esc` to go back. The mouse is optional. Light, dark and 16-colour themes use one accent colour. Selection, unavailability and errors also use markers such as `>`, `[unavailable]` and `!`, so meaning is never carried by colour alone. Control characters in names are escaped. The layout works from 80 by 24.
 
 The catalog wizard walks folders, devices, analysis, archives, system and app content, live mode and a summary, then runs. Live mode is shown as not available yet. Answers are saved at every step and restored when unfinished wizard work is resumed. After a crash the terminal is restored, and the next start offers to resume unfinished catalog work, wizard answers or a saved plan. Numbers on the TUI follow the language.
 
@@ -259,7 +267,7 @@ crates/
   dataman/            the binary: CLI parsing, starts TUI or MCP
   dataman-tui/        screens and wizards; no access to files or databases
   dataman-mcp/        MCP server (the only tokio user)
-  dataman-engine/     catalog, devices, stats, find, history and the plan engine now; later undo, dedupe, organize, consolidate, classifiers
+  dataman-engine/     catalog, devices, stats, find, history, undo and the plan engine now; later dedupe, organize, consolidate, classifiers
   dataman-worker/     queues per device, thread pools, cancellation, progress
   dataman-analyze/    single-pass reader, hashing, file types, similarity, archives, patches
   dataman-store/      SQLite databases, JSON config, secrets

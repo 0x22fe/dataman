@@ -275,6 +275,34 @@ impl FileSystem for RealFs {
         }
         Ok(())
     }
+
+    fn set_mtime(&self, path: &Path, mtime_ns: i128) -> Result<(), PlatformError> {
+        let secs = mtime_ns.div_euclid(1_000_000_000);
+        let nanos = mtime_ns.rem_euclid(1_000_000_000) as u32;
+        let time = if secs >= 0 {
+            std::time::UNIX_EPOCH
+                + std::time::Duration::new(u64::try_from(secs).unwrap_or(0), nanos)
+        } else {
+            std::time::UNIX_EPOCH
+        };
+        let file = fs::File::open(path).map_err(|source| PlatformError::io(path, source))?;
+        file.set_modified(time)
+            .map_err(|source| PlatformError::io(path, source))
+    }
+
+    fn set_mode(&self, path: &Path, mode: u32) -> Result<(), PlatformError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                .map_err(|source| PlatformError::io(path, source))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, mode);
+        }
+        Ok(())
+    }
 }
 
 /// True when `path` lives on a network mount, including mapped Windows drives

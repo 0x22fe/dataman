@@ -170,6 +170,10 @@ pub struct OperationDetail {
     pub error_message: Option<String>,
     /// When per-file details were removed.
     pub details_removed_ms: Option<i64>,
+    /// Plan this operation belongs to, if any.
+    pub plan_id: Option<Vec<u8>>,
+    /// Operation this one undoes, if any.
+    pub undoes_id: Option<i64>,
 }
 
 /// Insert a plan so file changes can reference it.
@@ -332,6 +336,13 @@ enum JournalMsg {
     },
     CancelApprovals {
         plan_id: [u8; 16],
+        reply: mpsc::Sender<Result<(), StoreError>>,
+    },
+    MarkUndoState {
+        id: i64,
+        undo_state: UndoState,
+        undo_reason: Option<i64>,
+        undone_by: Option<i64>,
         reply: mpsc::Sender<Result<(), StoreError>>,
     },
     UpsertVolume {
@@ -744,6 +755,28 @@ impl JournalDb {
         self.plan_call(|reply| JournalMsg::CancelApprovals { plan_id, reply })
     }
 
+    /// Record the undo state of one carried-out change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::JournalReadOnly`] when changes are blocked.
+    pub fn mark_undo_state(
+        &self,
+        id: i64,
+        undo_state: UndoState,
+        undo_reason: Option<i64>,
+        undone_by: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.require_changes()?;
+        self.plan_call(|reply| JournalMsg::MarkUndoState {
+            id,
+            undo_state,
+            undo_reason,
+            undone_by,
+            reply,
+        })
+    }
+
     /// Insert or update a volume row.
     ///
     /// # Errors
@@ -1020,7 +1053,8 @@ impl JournalReader {
             .prepare(
                 "SELECT id, command, source, status, started_ms, finished_ms, active_ms,
                         files_seen, files_changed, files_skipped, files_failed, bytes_read,
-                        settings_json, result_json, error_message, details_removed_ms
+                        settings_json, result_json, error_message, details_removed_ms,
+                        plan_id, undoes_id
                  FROM operation
                  ORDER BY id DESC",
             )
@@ -1066,7 +1100,8 @@ impl JournalReader {
             .query_row(
                 "SELECT id, command, source, status, started_ms, finished_ms, active_ms,
                         files_seen, files_changed, files_skipped, files_failed, bytes_read,
-                        settings_json, result_json, error_message, details_removed_ms
+                        settings_json, result_json, error_message, details_removed_ms,
+                        plan_id, undoes_id
                  FROM operation WHERE id = ?1",
                 params![id],
                 operation_detail_from_row,
@@ -1177,6 +1212,62 @@ impl JournalReader {
         journal_plan::latest_approval(&self.connection, &self.path, plan_id)
     }
 
+    /// One file change by row id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn file_change(&self, id: i64) -> Result<Option<PlanFileChange>, StoreError> {
+        journal_plan::file_change(&self.connection, &self.path, id)
+    }
+
+    /// Later carried-out changes that touch the same paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn later_changes_for_paths(
+        &self,
+        after_id: i64,
+        path_keys: &[i64],
+    ) -> Result<Vec<PlanFileChange>, StoreError> {
+        journal_plan::later_changes_for_paths(&self.connection, &self.path, after_id, path_keys)
+    }
+
+    /// File changes that belong to `plan_id` and were carried out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn done_file_changes(&self, plan_id: &[u8; 16]) -> Result<Vec<PlanFileChange>, StoreError> {
+        Ok(
+            journal_plan::plan_file_changes(&self.connection, &self.path, plan_id)?
+                .into_iter()
+                .filter(|change| change.state == ChangeState::Done.code())
+                .collect(),
+        )
+    }
+
+    /// Operations that belong to `plan_id`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the query fails.
+    pub fn operations_for_plan(&self, plan_id: &[u8; 16]) -> Result<Vec<i64>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM operation WHERE plan_id = ?1 ORDER BY id")
+            .map_err(|error| db_error(&self.path, error))?;
+        let rows = statement
+            .query_map(params![plan_id.as_slice()], |row| row.get(0))
+            .map_err(|error| db_error(&self.path, error))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(|error| db_error(&self.path, error))?);
+        }
+        Ok(ids)
+    }
+
     /// Every file-change row, for a disk comparison after journal restore.
     ///
     /// # Errors
@@ -1231,6 +1322,8 @@ fn operation_detail_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Operat
         result_json: row.get(13)?,
         error_message: row.get(14)?,
         details_removed_ms: row.get(15)?,
+        plan_id: row.get(16)?,
+        undoes_id: row.get(17)?,
     })
 }
 
@@ -1490,6 +1583,22 @@ fn journal_writer_loop(path: PathBuf, backups_dir: PathBuf, rx: Receiver<Journal
             }
             JournalMsg::CancelApprovals { plan_id, reply } => {
                 let _ = reply.send(journal_plan::cancel_approvals(&connection, &path, &plan_id));
+            }
+            JournalMsg::MarkUndoState {
+                id,
+                undo_state,
+                undo_reason,
+                undone_by,
+                reply,
+            } => {
+                let _ = reply.send(journal_plan::mark_undo_state(
+                    &connection,
+                    &path,
+                    id,
+                    undo_state,
+                    undo_reason,
+                    undone_by,
+                ));
             }
             JournalMsg::UpsertVolume {
                 stable_key,

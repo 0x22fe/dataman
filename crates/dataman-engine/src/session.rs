@@ -16,13 +16,17 @@ use crate::catalog::{CatalogReport, CatalogRequest, run_catalog_with_control};
 use crate::control::{CatalogControl, CatalogProgress};
 use crate::devices::{DeviceReport, list_devices};
 use crate::error::EngineError;
-use crate::history::{HistoryListReport, HistoryListRequest, list_history};
+use crate::history::{
+    HistoryListReport, HistoryListRequest, HistoryShowReport, HistoryShowRequest, list_history,
+    show_history,
+};
 use crate::home::{HomeSummary, home_summary};
 use crate::plan::{
     PlanListReport, PlanListRequest, PlanShowReport, PlanShowRequest, approve_plan, list_plans,
     show_plan,
 };
 use crate::stats::{StatsReport, StatsRequest, run_stats};
+use crate::undo::{ClashChoice, UndoPlanReport, UndoRequest, create_undo_plan};
 
 /// Bound on the UI-to-engine command queue.
 pub const COMMAND_QUEUE_LIMIT: usize = 8;
@@ -62,6 +66,16 @@ pub enum SessionCommand {
     LoadStats,
     /// Load read-only history.
     LoadHistory,
+    /// Show one history operation.
+    ShowHistory {
+        /// Operation number.
+        id: i64,
+    },
+    /// Create an undo plan for one operation.
+    CreateUndoPlan {
+        /// Operation number.
+        id: i64,
+    },
     /// Load saved plans.
     LoadPlans,
     /// Show one saved plan.
@@ -93,6 +107,10 @@ pub struct SessionSnapshot {
     pub stats: Option<StatsReport>,
     /// Last history list.
     pub history: Option<HistoryListReport>,
+    /// Last history detail.
+    pub history_show: Option<HistoryShowReport>,
+    /// Last undo plan.
+    pub undo_plan: Option<UndoPlanReport>,
     /// Last plan list.
     pub plans: Option<PlanListReport>,
     /// Last plan detail.
@@ -351,6 +369,50 @@ fn session_loop(
                 ) {
                     Ok(history) => update(&shared, |snapshot| {
                         snapshot.history = Some(history);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::ShowHistory { id } => {
+                set_busy(&shared, true);
+                match show_history(
+                    &store,
+                    HistoryShowRequest {
+                        id,
+                        files: true,
+                        failed: false,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.history_show = Some(report);
+                        snapshot.error = None;
+                    }),
+                    Err(error) => set_error(&shared, error),
+                }
+                set_busy(&shared, false);
+            }
+            SessionCommand::CreateUndoPlan { id } => {
+                set_busy(&shared, true);
+                match create_undo_plan(
+                    &store,
+                    fs.as_ref(),
+                    UndoRequest {
+                        id,
+                        groups: Vec::new(),
+                        files: Vec::new(),
+                        on_clash: ClashChoice::Skip,
+                        include_later: true,
+                        watch_folders: true,
+                        source: OperationSource::Tui,
+                        app_version: app_version.clone(),
+                    },
+                ) {
+                    Ok(report) => update(&shared, |snapshot| {
+                        snapshot.undo_plan = Some(report);
                         snapshot.error = None;
                     }),
                     Err(error) => set_error(&shared, error),
