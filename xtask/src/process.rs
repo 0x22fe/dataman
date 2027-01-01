@@ -269,10 +269,18 @@ impl KnownTree {
 
     fn remember(&mut self) {
         let snapshot = process_snapshot();
+        self.remember_from(&snapshot);
+    }
+
+    fn remember_from(&mut self, snapshot: &[ProcInfo]) {
         if let Some(root) = snapshot.iter().find(|proc| proc.pid == self.root) {
-            self.pids.insert(root.pid, root.start);
-            if root.pgid > 1 {
-                self.pgids.insert(root.pgid);
+            // A reused pid is a different process. Keep the original start so
+            // cleanup cannot kill the GitHub Actions shell or another stranger.
+            if self.start_is_current(self.root, root.start) {
+                self.pids.insert(root.pid, root.start);
+                if root.pgid > 1 {
+                    self.pgids.insert(root.pgid);
+                }
             }
         } else {
             self.pids.entry(self.root).or_insert(0);
@@ -282,12 +290,12 @@ impl KnownTree {
         let mut changed = true;
         while changed {
             changed = false;
-            for proc in &snapshot {
-                if proc.pid <= 1 {
+            for proc in snapshot {
+                if proc.pid <= 1 || !self.start_is_current(proc.pid, proc.start) {
                     continue;
                 }
                 let parent_known = self.pids.get(&proc.ppid).is_some_and(|start| {
-                    *start == 0 || parent_start_matches(&snapshot, proc.ppid, *start)
+                    *start != 0 && parent_start_matches(snapshot, proc.ppid, *start)
                 });
                 let self_known = self
                     .pids
@@ -306,6 +314,13 @@ impl KnownTree {
                 }
             }
         }
+    }
+
+    fn start_is_current(&self, pid: u32, start: u64) -> bool {
+        !matches!(
+            self.pids.get(&pid).copied(),
+            Some(recorded) if recorded != 0 && recorded != start
+        )
     }
 
     fn stop(&mut self, child: &mut Child) {
@@ -529,7 +544,8 @@ fn windows_process_snapshot() -> Vec<ProcInfo> {
     let Ok(file) = File::create(&path) else {
         return Vec::new();
     };
-    let mut command = Command::new("powershell");
+    let program = windows_scan_program();
+    let mut command = Command::new(program);
     command
         .args([
             "-NoProfile",
@@ -542,7 +558,15 @@ fn windows_process_snapshot() -> Vec<ProcInfo> {
         .stderr(Stdio::null());
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    let mut flags = CREATE_NEW_PROCESS_GROUP;
+    // Windows PowerShell 5.1 exits when SetConsoleTitle fails with no console.
+    // That failure can break the GitHub Actions `pwsh` step. `pwsh` ignores it,
+    // so the scan can run with CREATE_NO_WINDOW. A `powershell` fallback keeps
+    // a console so the same title update can succeed.
+    if program == "pwsh" {
+        flags |= CREATE_NO_WINDOW;
+    }
+    command.creation_flags(flags);
     let Ok(mut child) = command.spawn() else {
         let _ = std::fs::remove_file(&path);
         return Vec::new();
@@ -566,6 +590,35 @@ fn windows_process_snapshot() -> Vec<ProcInfo> {
         .lines()
         .filter_map(parse_windows_process_line)
         .collect()
+}
+
+/// Program used for the Windows process scan.
+///
+/// GitHub Actions runs `verify-hook` in `pwsh`. Windows PowerShell 5.1 treats
+/// "No process is on the other end of the pipe" while setting the console title
+/// as a terminating error, and that can stop the step before the first hook.
+/// `pwsh` ignores the failed title update. Use `powershell` only when `pwsh` is
+/// not on `PATH`.
+#[cfg(windows)]
+fn windows_scan_program() -> &'static str {
+    static PROGRAM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    PROGRAM.get_or_init(|| {
+        if program_on_path("pwsh") {
+            "pwsh"
+        } else {
+            "powershell"
+        }
+    })
+}
+
+/// True when `name` or `name.exe` is a file on `PATH`.
+#[cfg(windows)]
+fn program_on_path(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths)
+        .any(|dir| dir.join(format!("{name}.exe")).is_file() || dir.join(name).is_file())
 }
 
 /// Decode PowerShell or WMIC stdout, including UTF-16 LE.
@@ -624,11 +677,56 @@ pub fn env_path(name: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_windows_stdout, format_command, parse_linux_stat, parse_ps_line,
-        parse_windows_process_line, run_captured,
+        KnownTree, ProcInfo, decode_windows_stdout, format_command, parse_linux_stat,
+        parse_ps_line, parse_windows_process_line, run_captured,
     };
+    use std::collections::{HashMap, HashSet};
     use std::path::Path;
     use std::time::{Duration, Instant};
+
+    fn empty_tree(root: u32) -> KnownTree {
+        KnownTree {
+            root,
+            pids: HashMap::new(),
+            pgids: HashSet::new(),
+            stopped: false,
+        }
+    }
+
+    fn proc(pid: u32, ppid: u32, start: u64) -> ProcInfo {
+        ProcInfo {
+            pid,
+            ppid,
+            pgid: pid,
+            start,
+        }
+    }
+
+    #[test]
+    fn reused_root_pid_is_not_adopted() {
+        let mut tree = empty_tree(40);
+        tree.remember_from(&[proc(40, 1, 100), proc(41, 40, 101)]);
+        tree.remember_from(&[proc(40, 1, 200), proc(42, 40, 201)]);
+        assert_eq!(tree.pids.get(&40), Some(&100));
+        assert_eq!(tree.pids.get(&41), Some(&101));
+        assert!(!tree.pids.contains_key(&42));
+    }
+
+    #[test]
+    fn leftover_child_is_kept_after_the_parent_exits() {
+        let mut tree = empty_tree(40);
+        tree.remember_from(&[proc(40, 1, 100)]);
+        tree.remember_from(&[proc(41, 40, 101)]);
+        assert_eq!(tree.pids.get(&41), Some(&101));
+    }
+
+    #[test]
+    fn reused_child_pid_keeps_the_original_start() {
+        let mut tree = empty_tree(40);
+        tree.remember_from(&[proc(40, 1, 100), proc(41, 40, 101)]);
+        tree.remember_from(&[proc(40, 1, 100), proc(41, 7, 300)]);
+        assert_eq!(tree.pids.get(&41), Some(&101));
+    }
 
     #[test]
     fn formats_program_and_args() {
