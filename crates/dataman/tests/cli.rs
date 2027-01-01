@@ -1041,6 +1041,56 @@ fn copy_sqlite_file(from: &Path, to: &Path) {
     }
 }
 
+/// Copy a prepared home, including its journal, catalog and file tree.
+fn copy_home_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let src = entry.path();
+        let dest = to.join(entry.file_name());
+        let meta = fs::symlink_metadata(&src).unwrap();
+        if meta.is_dir() {
+            copy_home_tree(&src, &dest);
+        } else {
+            fs::copy(&src, &dest).unwrap();
+            fs::set_permissions(&dest, meta.permissions()).unwrap();
+            if let Ok(modified) = meta.modified() {
+                let file = fs::OpenOptions::new().write(true).open(&dest).unwrap();
+                file.set_modified(modified).unwrap();
+            }
+        }
+    }
+}
+
+/// Recreate a prepared crash-test home and point the copied plan at the new paths.
+///
+/// Catalog, plan and approval run once. Each kill copies that home so the
+/// Windows hook can finish every crash point inside the existing time limits.
+fn clone_prepared_plan(
+    template: &(IsolatedHome, String, String, PathBuf),
+) -> (IsolatedHome, String, String, PathBuf) {
+    let (from_home, id, _digest, _tree) = template;
+    let home = isolated_data_home();
+    copy_home_tree(from_home.path(), home.path());
+    let data_dir = dataman_store::DataDir::open_at(expected_data_dir(home.path())).unwrap();
+    let store = dataman_store::Store::open_journal(data_dir).unwrap();
+    let approved = dataman_engine::relocate_copied_plan(
+        &store,
+        &dataman_platform::RealFs::new(),
+        dataman_engine::RelocateCopiedPlanRequest {
+            plan_id: id.clone(),
+            from_home: from_home.path().to_path_buf(),
+            to_home: home.path().to_path_buf(),
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    drop(store);
+    let tree = home.join("files");
+    (home, id.clone(), approved.digest, tree)
+}
+
 fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push(suffix);
@@ -1228,6 +1278,7 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
     let steps = count_undo_crash_steps();
     assert!(steps > 0, "undo crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_undo_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -1247,9 +1298,12 @@ fn killed_undo_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_undo_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_undo_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -1477,9 +1531,10 @@ fn count_undo_crash_steps() -> usize {
 fn kill_undo_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_undo_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -1689,6 +1744,7 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
     let steps = count_dedupe_crash_steps();
     assert!(steps > 0, "dedupe crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_dedupe_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -1708,9 +1764,12 @@ fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_dedupe_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_dedupe_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -1997,6 +2056,7 @@ fn killed_patch_resumes_to_the_uninterrupted_tree() {
     let steps = count_patch_crash_steps();
     assert!(steps > 0, "patch crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_patch_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -2016,9 +2076,12 @@ fn killed_patch_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_patch_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_patch_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
@@ -2125,9 +2188,10 @@ fn count_patch_crash_steps() -> usize {
 fn kill_patch_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_patch_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -2171,9 +2235,10 @@ fn kill_patch_resume_and_compare(
 fn kill_dedupe_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_dedupe_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -2479,9 +2544,10 @@ fn count_organize_crash_steps() -> usize {
 fn kill_organize_resume_and_compare(
     step: usize,
     expected: &BTreeMap<String, Vec<u8>>,
+    template: &(IsolatedHome, String, String, PathBuf),
     pool: &HomePool,
 ) -> Result<(), String> {
-    let (home, id, digest, tree) = prepare_organize_plan();
+    let (home, id, digest, tree) = clone_prepared_plan(template);
     let result = (|| {
         let mut commit = dataman();
         with_crash_home(&mut commit, &home);
@@ -2525,6 +2591,7 @@ fn killed_organize_resumes_to_the_uninterrupted_tree() {
     let steps = count_organize_crash_steps();
     assert!(steps > 0, "organize crash hooks never ran");
     let expected = Arc::new(expected);
+    let template = Arc::new(prepare_organize_plan());
     let pool = HomePool::new();
     let next = AtomicUsize::new(1);
     let failure = Mutex::new(None);
@@ -2544,9 +2611,12 @@ fn killed_organize_resumes_to_the_uninterrupted_tree() {
                     if step > steps {
                         break;
                     }
-                    if let Err(message) =
-                        kill_organize_resume_and_compare(step, expected.as_ref(), &pool)
-                    {
+                    if let Err(message) = kill_organize_resume_and_compare(
+                        step,
+                        expected.as_ref(),
+                        template.as_ref(),
+                        &pool,
+                    ) {
                         *failure.lock().unwrap() = Some(message);
                         break;
                     }
