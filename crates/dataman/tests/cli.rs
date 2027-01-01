@@ -1264,3 +1264,334 @@ fn spanish_flag_translates_the_terminal_requirement() {
         "expected Spanish terminal message, got {stderr:?}"
     );
 }
+
+#[test]
+fn deduplicate_creates_a_plan_and_leaves_files_until_commit() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("keep.txt"), b"cli-dedupe").unwrap();
+    fs::write(tree.join("extra.txt"), b"cli-dedupe").unwrap();
+    let mut catalog = dataman();
+    with_data_home(&mut catalog, &home);
+    let output = catalog
+        .args(["catalog", tree.to_str().unwrap()])
+        .output()
+        .expect("catalog");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut dedupe = dataman();
+    with_crash_home(&mut dedupe, &home);
+    let output = dedupe
+        .args([
+            "deduplicate",
+            tree.to_str().unwrap(),
+            "--use-existing-catalog",
+            "--no-watch",
+        ])
+        .output()
+        .expect("deduplicate");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(tree.join("keep.txt").exists());
+    assert!(tree.join("extra.txt").exists());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Dedupe plan") || stdout.contains("plan"),
+        "{stdout}"
+    );
+    let mut json = dataman();
+    with_crash_home(&mut json, &home);
+    let listed = json
+        .args(["--json", "plan", "list"])
+        .output()
+        .expect("plan list");
+    let report: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let id = report["plans"][0]["id"].as_str().unwrap().to_string();
+    let mut show = dataman();
+    with_crash_home(&mut show, &home);
+    let shown = show
+        .args(["--json", "plan", "show", &id])
+        .output()
+        .expect("plan show");
+    let plan: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let digest = plan["digest"].as_str().unwrap().to_string();
+    let mut approve = dataman();
+    with_crash_home(&mut approve, &home);
+    let approved = approve
+        .args(["plan", "approve", &id])
+        .output()
+        .expect("approve");
+    assert!(approved.status.success());
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let committed = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("commit");
+    assert!(
+        committed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&committed.stderr)
+    );
+    let left = tree.join("keep.txt").exists() as u8 + tree.join("extra.txt").exists() as u8;
+    assert_eq!(left, 1);
+}
+
+#[test]
+fn french_deduplicate_output_is_translated() {
+    let home = isolated_data_home();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("a.txt"), b"fr").unwrap();
+    fs::write(tree.join("b.txt"), b"fr").unwrap();
+    let mut catalog = dataman();
+    with_data_home(&mut catalog, &home);
+    catalog
+        .args(["catalog", tree.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let mut dedupe = dataman();
+    with_data_home(&mut dedupe, &home);
+    let output = dedupe
+        .args([
+            "--lang",
+            "fr",
+            "deduplicate",
+            tree.to_str().unwrap(),
+            "--use-existing-catalog",
+        ])
+        .output()
+        .expect("french dedupe");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("dédoublonnage") || stdout.contains("Plan de"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn near_deduplicate_is_rejected() {
+    let home = isolated_data_home();
+    let mut dedupe = dataman();
+    with_data_home(&mut dedupe, &home);
+    let output = dedupe
+        .args(["deduplicate", "--near"])
+        .output()
+        .expect("near");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Near-duplicate") || stderr.contains("near"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn killed_dedupe_resumes_to_the_uninterrupted_tree() {
+    let expected = uninterrupted_dedupe_tree();
+    let steps = count_dedupe_crash_steps();
+    assert!(steps > 0, "dedupe crash hooks never ran");
+    let expected = Arc::new(expected);
+    let next = AtomicUsize::new(1);
+    let failure = Mutex::new(None);
+    let workers = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .saturating_mul(2)
+        .clamp(4, 16);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let step = next.fetch_add(1, Ordering::SeqCst);
+                    if step > steps {
+                        break;
+                    }
+                    if let Err(message) = kill_dedupe_resume_and_compare(step, expected.as_ref()) {
+                        *failure.lock().unwrap() = Some(message);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    if let Some(message) = failure.into_inner().unwrap() {
+        panic!("{message}");
+    }
+}
+
+fn prepare_dedupe_plan() -> (PathBuf, String, String, PathBuf) {
+    let home = isolated_data_home();
+    let data = expected_data_dir(&home);
+    let store =
+        dataman_store::Store::open(dataman_store::DataDir::open_at(&data).unwrap()).unwrap();
+    let tree = home.join("files");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("keep.txt"), b"crash-dedupe").unwrap();
+    fs::write(tree.join("extra.txt"), b"crash-dedupe").unwrap();
+    let fs_impl: Arc<dyn FileSystem> = Arc::new(dataman_platform::RealFs::with_trash_root(
+        home.join("trash"),
+    ));
+    dataman_engine::run_catalog(
+        &store,
+        Arc::clone(&fs_impl),
+        dataman_engine::CatalogRequest {
+            roots: vec![tree.clone()],
+            exclude_globs: Vec::new(),
+            exclude_classes: Vec::new(),
+            archives: dataman_model::RecurseArchives::Off,
+            metadata_only: false,
+            resume: false,
+            include_system: true,
+            include_application: true,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+        &dataman_engine::CancelToken::new(),
+    )
+    .unwrap();
+    let report = dataman_engine::create_dedupe_plan(
+        &store,
+        Arc::clone(&fs_impl),
+        dataman_engine::DedupeRequest {
+            paths: vec![tree.clone()],
+            near: false,
+            types: Vec::new(),
+            removal: dataman_engine::DedupeRemoval::Trash,
+            use_existing_catalog: true,
+            allow_application: false,
+            delete_all: false,
+            confirm_delete_all: false,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved = dataman_engine::approve_plan(
+        &store,
+        Some(&report.plan.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
+    drop(store);
+    (home, report.plan.id, approved.digest, tree)
+}
+
+fn uninterrupted_dedupe_tree() -> BTreeMap<String, Vec<u8>> {
+    let (home, id, digest, tree) = prepare_dedupe_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("uninterrupted dedupe commit");
+    assert!(
+        output.status.success(),
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    snapshot_tree(&tree)
+}
+
+fn count_dedupe_crash_steps() -> usize {
+    let (home, id, digest, _tree) = prepare_dedupe_plan();
+    let report = home.join("dedupe-crash-steps.txt");
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH_REPORT", &report)
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .expect("count dedupe crash steps");
+    assert!(
+        output.status.success(),
+        "count run failed: stderr {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::read_to_string(&report)
+        .unwrap()
+        .trim()
+        .parse()
+        .expect("dedupe crash step count")
+}
+
+fn kill_dedupe_resume_and_compare(
+    step: usize,
+    expected: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let (home, id, digest, tree) = prepare_dedupe_plan();
+    let mut commit = dataman();
+    with_crash_home(&mut commit, &home);
+    let output = commit
+        .env("DATAMAN_TEST_CRASH", step.to_string())
+        .args([
+            "plan",
+            "commit",
+            &id,
+            "--approve-digest",
+            &digest,
+            "--no-watch",
+        ])
+        .output()
+        .map_err(|error| format!("dedupe step {step} spawn failed: {error}"))?;
+    if output.status.success() {
+        return Err(format!(
+            "dedupe step {step} finished without killing dataman"
+        ));
+    }
+    if !process_was_killed(&output.status) {
+        return Err(format!(
+            "dedupe step {step} failed without a kill: status {:?} stderr {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    resume_killed_plan(&home, &id, &digest, expected)?;
+    let got = snapshot_tree(&tree);
+    if got != *expected {
+        return Err(format!(
+            "dedupe resume after kill at crash step {step} differed from an uninterrupted run"
+        ));
+    }
+    let left = tree.join("keep.txt").exists() || tree.join("extra.txt").exists();
+    if !left {
+        return Err(format!("dedupe crash step {step} removed the last copy"));
+    }
+    Ok(())
+}

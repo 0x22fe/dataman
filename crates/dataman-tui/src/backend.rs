@@ -20,6 +20,19 @@ pub enum UiStuckChoice {
     SkipDevice,
 }
 
+/// Deduplicate wizard answers sent to the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDedupeRequest {
+    /// Folders to search.
+    pub roots: Vec<String>,
+    /// MIME types or prefixes. Empty means every type.
+    pub types: Vec<String>,
+    /// trash or delete.
+    pub removal: String,
+    /// Allow application files.
+    pub allow_application: bool,
+}
+
 /// Catalog wizard answers sent to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiCatalogRequest {
@@ -57,6 +70,15 @@ pub enum UiCommand {
     ClearWizard,
     /// Start cataloging.
     StartCatalog(UiCatalogRequest),
+    /// Build an exact-dedupe plan.
+    StartDedupe(UiDedupeRequest),
+    /// Commit an approved plan.
+    CommitPlan {
+        /// Plan id.
+        id: String,
+        /// Digest of the approved plan.
+        digest: String,
+    },
     /// Pause cataloging.
     Pause,
     /// Resume cataloging.
@@ -249,6 +271,42 @@ pub struct UiHistoryShow {
     pub undo_plan_id: Option<String>,
 }
 
+/// One duplicate set for the TUI review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDedupeSet {
+    /// Title.
+    pub title: String,
+    /// Reason already translated by the host? Raw code; TUI translates.
+    pub reason: String,
+    /// Copies.
+    pub copies: usize,
+    /// Size of one copy.
+    pub size: i64,
+    /// Display paths.
+    pub names: Vec<String>,
+    /// True when the matching name is kept.
+    pub kept: Vec<bool>,
+    /// Keep all.
+    pub keep_all: bool,
+}
+
+/// Dedupe plan snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiDedupePlan {
+    /// Plan id.
+    pub id: String,
+    /// Digest.
+    pub digest: String,
+    /// Approved.
+    pub approved: bool,
+    /// Sets.
+    pub sets: Vec<UiDedupeSet>,
+    /// Removals.
+    pub removals: usize,
+    /// Empty files listed separately.
+    pub empty_files: usize,
+}
+
 /// Latest host snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct UiSnapshot {
@@ -276,6 +334,8 @@ pub struct UiSnapshot {
     pub plans: Vec<UiPlanLine>,
     /// Selected plan detail.
     pub plan: Option<UiPlanShow>,
+    /// Last exact-dedupe plan.
+    pub dedupe: Option<UiDedupePlan>,
 }
 
 /// One plan in the TUI list.

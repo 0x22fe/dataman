@@ -6,7 +6,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use crate::app::{App, HomeItem, Screen, WizardStep};
+use crate::app::{App, DedupeStep, HomeItem, Screen, WizardStep};
 use crate::text::{clip, display_path, escape_display};
 use crate::theme::Theme;
 
@@ -40,6 +40,7 @@ fn title_for(app: &App) -> String {
         Screen::Home => app.locale.text("tui-home-title"),
         Screen::Unavailable => app.locale.text("tui-unavailable-title"),
         Screen::Wizard => app.locale.text("tui-wizard-title"),
+        Screen::DedupeWizard | Screen::DedupeReview => app.locale.text("tui-dedupe-title"),
         Screen::Progress => app.locale.text("tui-progress-title"),
         Screen::Stats => app.locale.text("tui-stats-title"),
         Screen::History => app.locale.text("tui-history-title"),
@@ -51,7 +52,8 @@ fn title_for(app: &App) -> String {
 fn hint_line(app: &App) -> String {
     match app.screen {
         Screen::Progress => app.locale.text("tui-hints-progress"),
-        Screen::Wizard => app.locale.text("tui-hints-wizard"),
+        Screen::Wizard | Screen::DedupeWizard => app.locale.text("tui-hints-wizard"),
+        Screen::DedupeReview => app.locale.text("tui-hints-dedupe"),
         Screen::Help => app.locale.text("tui-hints-help"),
         Screen::Plan => app.locale.text("tui-hints-plan"),
         Screen::History => app.locale.text("tui-hints-history"),
@@ -80,6 +82,8 @@ fn body_lines(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
             ));
         }
         Screen::Wizard => wizard_lines(app, theme, width, &mut lines),
+        Screen::DedupeWizard => dedupe_wizard_lines(app, theme, width, &mut lines),
+        Screen::DedupeReview => dedupe_review_lines(app, theme, width, &mut lines),
         Screen::Progress => progress_lines(app, theme, width, &mut lines),
         Screen::Stats => stats_lines(app, theme, width, &mut lines),
         Screen::History => history_lines(app, theme, width, &mut lines),
@@ -579,6 +583,119 @@ fn format_u64(app: &App, value: u64) -> String {
 
 fn format_i64(app: &App, value: i64) -> String {
     format_integer(app.locale.language(), value)
+}
+
+fn dedupe_wizard_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    match app.dedupe_step {
+        DedupeStep::Folders => {
+            lines.push(plain(app.locale.text("tui-dedupe-folders"), theme, width));
+            lines.push(plain(
+                format!("{} {}", app.locale.text("tui-folder"), app.dedupe.folder),
+                theme,
+                width,
+            ));
+        }
+        DedupeStep::Mode => {
+            lines.push(plain(app.locale.text("tui-dedupe-mode"), theme, width));
+            lines.push(plain(
+                app.locale.text("tui-dedupe-near-later"),
+                theme,
+                width,
+            ));
+        }
+        DedupeStep::Types => {
+            lines.push(plain(app.locale.text("tui-dedupe-types"), theme, width));
+            lines.push(plain(
+                if app.dedupe.types.is_empty() {
+                    app.locale.text("tui-dedupe-types-all")
+                } else {
+                    app.dedupe.types.clone()
+                },
+                theme,
+                width,
+            ));
+        }
+        DedupeStep::Removal => {
+            lines.push(plain(app.locale.text("tui-dedupe-removal"), theme, width));
+            lines.push(plain(
+                format!(
+                    "{}: {}",
+                    app.locale.text("tui-dedupe-remove"),
+                    app.dedupe.removal
+                ),
+                theme,
+                width,
+            ));
+            let mark = if app.dedupe.allow_application {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            lines.push(plain(
+                format!("{mark} {}", app.locale.text("tui-include-app")),
+                theme,
+                width,
+            ));
+        }
+        DedupeStep::Summary => {
+            lines.push(plain(app.locale.text("tui-dedupe-summary"), theme, width));
+            lines.push(plain(
+                format!("{} {}", app.locale.text("tui-folder"), app.dedupe.folder),
+                theme,
+                width,
+            ));
+        }
+    }
+}
+
+fn dedupe_review_lines(app: &App, theme: &Theme, width: usize, lines: &mut Vec<Line<'static>>) {
+    let Some(plan) = app.snapshot.dedupe.as_ref() else {
+        lines.push(plain(app.locale.text("tui-dedupe-empty"), theme, width));
+        return;
+    };
+    lines.push(plain(
+        app.locale.text_args(
+            "tui-dedupe-review",
+            &[
+                ("sets", plan.sets.len().to_string()),
+                ("removals", plan.removals.to_string()),
+            ],
+        ),
+        theme,
+        width,
+    ));
+    if plan.sets.is_empty() {
+        lines.push(plain(app.locale.text("tui-dedupe-none"), theme, width));
+    }
+    for (index, set) in plan.sets.iter().enumerate() {
+        let marker = if index == app.dedupe_index { ">" } else { " " };
+        lines.push(plain(
+            format!(
+                "{marker} {}  {}  {}",
+                set.title,
+                set.copies,
+                app.locale.text(&set.reason)
+            ),
+            theme,
+            width,
+        ));
+        if index == app.dedupe_index {
+            for (name_index, name) in set.names.iter().enumerate() {
+                let keep = set.kept.get(name_index).copied().unwrap_or(false);
+                let action = if keep {
+                    app.locale.text("dedupe-keep")
+                } else {
+                    app.locale.text("dedupe-remove")
+                };
+                lines.push(plain(format!("  {action} {name}"), theme, width));
+            }
+        }
+    }
+    if plan.approved {
+        lines.push(plain(app.locale.text("tui-dedupe-approved"), theme, width));
+    } else {
+        lines.push(plain(app.locale.text("tui-plan-approve"), theme, width));
+    }
 }
 
 fn plain(text: String, theme: &Theme, width: usize) -> Line<'static> {

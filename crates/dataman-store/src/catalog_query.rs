@@ -1,4 +1,4 @@
-//! Catalog reads used by stats and find.
+//! Catalog reads used by stats, find and exact dedupe.
 
 use dataman_model::StoredPath;
 use rusqlite::params;
@@ -48,6 +48,12 @@ pub struct CatalogFile {
     pub sample_permille: Option<i64>,
     /// Entropy times 1000.
     pub entropy_milli: Option<i64>,
+    /// Flag bits: hidden, read-only, online-only.
+    pub flags: i64,
+    /// Modified time in nanoseconds, when known.
+    pub mtime_ns: Option<i64>,
+    /// SHA-256 of the contents, when analyzed.
+    pub sha256: Option<Vec<u8>>,
 }
 
 /// One catalog folder.
@@ -100,7 +106,8 @@ impl CatalogReader {
                 "SELECT entry.id, entry.directory_id, entry.name, entry.kind, entry.size,
                         entry.allocated, entry.file_id, entry.link_count, entry.class, entry.origin,
                         entry.sensitivity, entry.analysis_state, entry.content_id,
-                        mime.name, content.sample_permille, content.entropy_milli
+                        mime.name, content.sample_permille, content.entropy_milli,
+                        entry.flags, entry.mtime_ns, content.sha256
                  FROM entry
                  LEFT JOIN mime ON mime.id = entry.mime_id
                  LEFT JOIN content ON content.id = entry.content_id
@@ -127,6 +134,9 @@ impl CatalogReader {
                     row.get::<_, Option<String>>(13)?,
                     row.get::<_, Option<i64>>(14)?,
                     row.get::<_, Option<i64>>(15)?,
+                    row.get::<_, i64>(16)?,
+                    row.get::<_, Option<i64>>(17)?,
+                    row.get::<_, Option<Vec<u8>>>(18)?,
                 ))
             })
             .map_err(|error| db_error(&self.path, error))?;
@@ -149,6 +159,9 @@ impl CatalogReader {
                 mime,
                 sample_permille,
                 entropy_milli,
+                flags,
+                mtime_ns,
+                sha256,
             ) = row.map_err(|error| db_error(&self.path, error))?;
             let (path, device_key) = self.path_of_entry(directory_id, &name)?;
             let (device_label, device_class) = self.device_for_directory(directory_id)?;
@@ -172,6 +185,9 @@ impl CatalogReader {
                 content_id,
                 sample_permille,
                 entropy_milli,
+                flags,
+                mtime_ns,
+                sha256,
             });
         }
         Ok(files)

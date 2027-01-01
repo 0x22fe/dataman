@@ -104,6 +104,8 @@ fn screens_fit_eighty_by_twenty_four_in_three_languages() {
             Screen::Help,
             Screen::Unavailable,
             Screen::Resume,
+            Screen::DedupeWizard,
+            Screen::DedupeReview,
         ] {
             let text = render(language, screen);
             let lines: Vec<&str> = text.lines().collect();
@@ -130,6 +132,7 @@ fn home_lists_commands_and_marks_unavailable_without_colour_alone() {
     let text = render(Language::En, Screen::Home);
     assert!(text.contains("Catalog"), "{text}");
     assert!(text.contains("Deduplicate"), "{text}");
+    assert!(text.contains("Organize"), "{text}");
     assert!(
         text.contains("[unavailable]") || text.contains("unavailable"),
         "{text}"
