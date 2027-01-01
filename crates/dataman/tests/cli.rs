@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dataman_platform::FileSystem;
+
 static HOME_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Path to the `dataman` binary built for this test crate.
@@ -1081,9 +1083,12 @@ fn prepare_undo_plan() -> (PathBuf, String, String, PathBuf) {
     fs::write(&from, b"rename-me").unwrap();
     let trash_me = tree.join("trash-me.txt");
     fs::write(&trash_me, b"trash-me").unwrap();
+    let fs_impl: Arc<dyn FileSystem> = Arc::new(dataman_platform::RealFs::with_trash_root(
+        home.join("trash"),
+    ));
     let shown = dataman_engine::create_plan(
         &store,
-        &dataman_platform::RealFs::with_trash_root(home.join("trash")),
+        fs_impl.as_ref(),
         dataman_engine::CreatePlanRequest {
             kind: dataman_model::PlanKind::Organize,
             groups: Vec::new(),
@@ -1108,53 +1113,48 @@ fn prepare_undo_plan() -> (PathBuf, String, String, PathBuf) {
         "0.1.0",
     )
     .unwrap();
+    // Setup stays in process so each crash step only pays for the undo commit
+    // kill and resume. The kill still targets the real `dataman` process.
+    let committed = dataman_engine::commit_plan(
+        &store,
+        Arc::clone(&fs_impl),
+        dataman_engine::CommitRequest {
+            id: Some(shown.id.clone()),
+            approve_digest: Some(approved.digest.clone()),
+            no_watch: true,
+            resume: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+        &dataman_engine::CommitControl::new(),
+    )
+    .unwrap();
+    let operation_id = committed.operation_id.expect("commit operation");
+    let undo = dataman_engine::create_undo_plan(
+        &store,
+        fs_impl.as_ref(),
+        dataman_engine::UndoRequest {
+            id: operation_id,
+            groups: Vec::new(),
+            files: Vec::new(),
+            on_clash: dataman_engine::ClashChoice::Skip,
+            include_later: true,
+            watch_folders: false,
+            source: dataman_model::OperationSource::Cli,
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .unwrap();
+    let approved_undo = dataman_engine::approve_plan(
+        &store,
+        Some(&undo.plan.id),
+        dataman_model::ApprovalChannel::Cli,
+        dataman_model::OperationSource::Cli,
+        "0.1.0",
+    )
+    .unwrap();
     drop(store);
-    let mut commit = dataman();
-    with_crash_home(&mut commit, &home);
-    let output = commit
-        .args([
-            "plan",
-            "commit",
-            &shown.id,
-            "--approve-digest",
-            &approved.digest,
-            "--no-watch",
-        ])
-        .output()
-        .expect("commit before undo");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let operation_id = commit_operation_id(&home);
-    let mut undo = dataman();
-    with_crash_home(&mut undo, &home);
-    let output = undo
-        .args(["--json", "history", "undo", &operation_id.to_string()])
-        .output()
-        .expect("history undo");
-    assert!(
-        output.status.success(),
-        "stderr: {} stdout: {}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let plan_id = report["plan"]["id"].as_str().unwrap().to_string();
-    let digest = report["plan"]["digest"].as_str().unwrap().to_string();
-    let mut approve = dataman();
-    with_crash_home(&mut approve, &home);
-    let output = approve
-        .args(["plan", "approve", &plan_id])
-        .output()
-        .expect("approve undo plan");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    (home, plan_id, digest, tree)
+    (home, undo.plan.id, approved_undo.digest, tree)
 }
 
 fn uninterrupted_undo_tree() -> BTreeMap<String, Vec<u8>> {
